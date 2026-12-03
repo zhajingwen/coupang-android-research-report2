@@ -25,6 +25,11 @@ no review-text harvesting.
    brand-shop, and rating-summary return 200 with only `X-Signature` (no `x-cp-s`).
    The app-signed matrix in `docs/API-INVENTORY.md` shows these as 200; this run shows
    they are also reachable by an unsigned client with a KR IP.
+   **Follow-up A/B (same day): the server does not enforce `X-Signature` on these routes
+   at all.** `/v3/intro` and brand-shop returned `200 RET0000` with a correct signature,
+   a garbage 64-hex value, and with the `X-Signature`/`X-Timestamp` headers removed
+   entirely. So admission here is L1 (TLS) + L2 (KR IP) only; `X-Signature` is a
+   faithfully reproduced *client* algorithm, not a gate on the anonymous routes.
 2. **`home/main` stays gated** (403 RET9999) without `x-cp-s` — consistent with the
    "route × device-trust" model; do not retry this 403 (deterministic).
 3. **`bestReview` is not product-scoped** as called: its `rData.reviews[]` carries

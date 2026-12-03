@@ -28,7 +28,7 @@ Key routes (full table in `API-INVENTORY.md`):
 |---|---|---|---|---|
 | `/modular/v1/pages/11/products/brand-shop?brandName=` | **brand product list (structured)** | no | low | **200** ✅ |
 | `/v3/intro` | session bootstrap → `sid` | no | low | 200 ✅ |
-| `/modular/v1/pages/32/home/main` | home feed (paged) | no | low | 200 ✅ |
+| `/modular/v1/pages/32/home/main` | home feed (paged) | no | **token (`x-cp-s`)** | **200** ✅（2026-12-03 打通） |
 | `/v3/categories/all` | category tree (237 nodes) | no | low | 200 ✅ |
 | `endpoints/2333/.../sdp/.../products/{id}` | **PDP (seller, options, brand)** | no | **STRONG** | **403** 🔴 |
 | `endpoints/12384/.../search` | search | no | **STRONG** | **403** 🔴 |

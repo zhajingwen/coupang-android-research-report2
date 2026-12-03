@@ -152,12 +152,82 @@ def _walk_display_items(obj: Any, out: list[dict], depth: int = 0) -> None:
             _walk_display_items(it, out, depth + 1)
 
 
+def _walk_feed_products(obj: Any, out: list[tuple[dict, str]], section: str = "",
+                        depth: int = 0) -> None:
+    """Collect home-feed product cards (`variableMap` facades) anywhere in a page.
+
+    The personalized feed of `pages/32/home/main` is server-driven (SDP/RDS): each
+    page is a list of entities and the product carousels arrive as `DYNAMIC_TEMPLATE`
+    widgets whose items are `variableMap` dictionaries with
+    `productId / itemId / vendorItemId / productTitle / mainImage / starRating /
+    starRatingCount / discountRate / deliveryBadgeV2 / actionMoveSdpDetail`.
+
+    These cards carry identity + merchandising metadata but **no price** (price is
+    rendered by the template / fetched by the PDP), unlike brand-shop `displayItem`
+    cards. Both shapes are normalized by `parse_home`.
+    """
+    if depth > 16:
+        return
+    if isinstance(obj, dict):
+        placement = obj.get("placementName") or obj.get("placementId")
+        meta = obj.get("metadata")
+        feed_type = meta.get("feedType") if isinstance(meta, dict) else None
+        sec = section or feed_type or placement or ""
+        vm = obj.get("variableMap")
+        if isinstance(vm, dict) and (vm.get("productId") or vm.get("productTitle")):
+            out.append((vm, str(sec)))
+        for k, v in obj.items():
+            _walk_feed_products(v, out, sec, depth + 1)
+    elif isinstance(obj, list):
+        for it in obj:
+            _walk_feed_products(it, out, section, depth + 1)
+
+
+def _pct_str(raw: Any) -> Optional[float]:
+    """'24%' -> 24.0 (feed cards carry the percentage as a string)."""
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str):
+        t = raw.strip().rstrip("%")
+        if t.replace(".", "", 1).isdigit():
+            return float(t)
+    return None
+
+
+def normalize_feed_card(vm: dict, brand: Optional[str], category: Optional[str],
+                        section: str = "") -> dict:
+    """Map one home-feed `variableMap` card into the same 9-field schema."""
+    return {
+        "productId":   vm.get("productId"),
+        "name":        vm.get("productTitle"),
+        "options":     None,                       # feed cards carry no option string
+        "brand":       brand,
+        "category":    category,
+        "seller":      None,                        # PDP-only (endpoint 2333)
+        "listPrice":   _money(vm.get("originalPrice")),
+        "salePrice":   _money(vm.get("salesPrice")),
+        "discountPct": _pct_str(vm.get("discountRate")),
+        # --- extras ---
+        "itemId":       vm.get("itemId"),
+        "vendorItemId": vm.get("vendorItemId"),
+        "ratingAverage": vm.get("starRating"),
+        "ratingCount":   vm.get("starRatingCount"),
+        "thumbnail":     vm.get("mainImage"),
+        "badges": [b for b in (vm.get("deliverySpeedTag"), vm.get("deliveryBadgeV2")) if b],
+        "deepLink": vm.get("actionMoveSdpDetail"),
+        "section": section or None,
+        "source": "home_feed",
+    }
+
+
 def parse_home(payload: dict, brand: Optional[str], category: Optional[str]) -> tuple[list[dict], Optional[str], dict]:
-    """Home feed: product cards (defensive) + nextPageKey + entity-type census."""
+    """Home feed: product cards (both shapes) + nextPageKey + entity-type census."""
     from cmapi import find_key
     rdata = payload.get("rData") or {}
     items: list[dict] = []
     _walk_display_items(rdata, items)
+    feed: list[tuple[dict, str]] = []
+    _walk_feed_products(rdata, feed)
     seen, rows = set(), []
     for di in items:
         pid = di.get("id")
@@ -165,6 +235,12 @@ def parse_home(payload: dict, brand: Optional[str], category: Optional[str]) -> 
             continue
         seen.add(pid)
         rows.append(normalize_card(di, brand, category))
+    for vm, sec in feed:
+        pid = vm.get("productId")
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        rows.append(normalize_feed_card(vm, brand, category, sec))
     census: dict[str, int] = {}
     def count_types(obj: Any, d: int = 0) -> None:
         if d > 14:
@@ -318,6 +394,26 @@ def print_products_report(rows: list[dict], out_path: str, with_sample: bool = T
 def make_client(args) -> Any:
     from cmapi import CmapClient
 
+    # `--signer frida` without a real CP_APP_HEADER: lift the live device descriptor
+    # (FCM token, UUIDs, PCID) off the app instead of asking the user to paste it.
+    # The `coupang-app` descriptor (FCM token / UUIDs / PCID) is required by every
+    # signed route; placeholders produce structurally valid but rejected requests.
+    #   frida   : lift it off the running app (attach) and cache it
+    #   offline : use the cache only — a device-free run must not touch adb/frida
+    #   dry-run : cache only
+    if args.signer in ("frida", "offline"):
+        env = os.environ.get("CP_APP_HEADER", "")
+        if not env or "<pcid>" in env or "<fcm>" in env:
+            try:
+                import signer as _signer
+                allow = (args.signer == "frida" and not args.dry_run)
+                if not _signer.adopt_device_descriptor(allow_device=allow):
+                    print("[sign] WARNING: no cached device descriptor. Seed it once with "
+                          "`python3 frida_signer/sign_client.py --captured` (or --signer frida), "
+                          "or set CP_APP_HEADER.")
+            except Exception as e:  # keep going: placeholders still exercise the wiring
+                print(f"[sign] WARNING: descriptor auto-adopt failed: {e}")
+
     pool = None
     if not args.dry_run:
         from proxies import ProxyPool
@@ -364,13 +460,25 @@ def collect_home_live(client, pages: int, brand: Optional[str],
                       category: Optional[str]) -> list[dict]:
     from cmapi import find_key
     rows: list[dict] = []
+    seen: set = set()
     next_key = ""
     for page in range(1, pages + 1):
         payload = client.home_main(page=page, next_key=next_key)
         if payload is None:  # dry-run
             return rows
         page_rows, next_key, census = parse_home(payload, brand, category)
-        rows.extend(page_rows)
+        # the same product can be shown by several carousels (related_ads,
+        # keep_shopping_ads, ...) -> de-duplicate across pages, keep first section
+        fresh = []
+        for r in page_rows:
+            pid = r.get("productId")
+            if pid and pid in seen:
+                continue
+            if pid:
+                seen.add(pid)
+            fresh.append(r)
+        rows.extend(fresh)
+        page_rows = fresh
         top = ", ".join(f"{k}:{v}" for k, v in sorted(census.items(), key=lambda kv: -kv[1])[:5])
         print(f"[live] home page {page}: {len(page_rows)} products  "
               f"nextPageKey={next_key!r}  entities[{top}]")
@@ -459,8 +567,10 @@ def main() -> int:
             client = make_client(args)
             rows = collect_home_live(client, args.home, args.brand, args.category)
             if rows:
-                write_jsonl(rows, args.out)
-                print_products_report(rows, args.out)
+                out = args.out if args.out != DEFAULT_OUT else os.path.join(
+                    os.path.dirname(args.out), "home_feed.jsonl")
+                write_jsonl(rows, out)
+                print_products_report(rows, out)
             client.print_stats()
             client.close()
             return 0

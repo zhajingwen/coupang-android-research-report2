@@ -269,6 +269,10 @@ class CmapClient:
     def _save_raw(self, name: str, payload: Any) -> None:
         os.makedirs(self.raw_dir, exist_ok=True)
         safe = "".join(c if c.isalnum() or c in "-_.|" else "_" for c in name)
+        # `nextPageKey` cursors are long base64 blobs -> filesystem-safe short name
+        if len(safe) > 60:
+            import hashlib
+            safe = safe[:48] + "_" + hashlib.sha1(name.encode()).hexdigest()[:10]
         fp = os.path.join(self.raw_dir, f"{safe}.json")
         with open(fp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False)

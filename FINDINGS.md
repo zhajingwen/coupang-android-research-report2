@@ -124,3 +124,37 @@ python3 -I enc_oracle/enc_prefix.py   # 12/12
 *证据/轨迹:`enc_oracle/ROUNDS.md`(完整逆向日志)、`*.json`(live 捕获轨迹)、
 `enc_oracle/*.py`(纯 Python 交付 + 自测)。原始设备标识(FCM token、UUID、sid、raw partial)
 均未写入交付文件;只提交派生/哈希数据。*
+
+---
+
+# 追加（2026-12-03）：`home/main` 打通 —— 门槛是 `x-cp-s`，不是签名算法
+
+之前 `home/main` 实测 403 `RET9999`，被归因为"路由 × 设备信任（Play Integrity）"。
+本轮把它打通，结论修正：
+
+**带 app 现签的 `x-cp-s`，主机侧纯 Python 请求即 200 `RET0000`（138 KB 首页数据）；
+PDP / search-home 带同一令牌仍 403。**
+
+| 变体（同设备/同出口 IP/同 16 个头） | 结果 |
+|---|---|
+| 仅 `X-Signature` | 403 `RET9999` |
+| `+ x-cp-s`（本条 path 签出） | **200 `RET0000`** |
+| `+ x-cp-s`（另一 path 签出） | **200** → 令牌是**设备信任凭证**，不是 per-request MAC |
+| PDP(2333) / search-home / viewer/search + 同令牌 | 403 → 更高一档准入 |
+
+两个方法论要点（都可复用）：
+
+1. **别用 `RealCall.request()` 判断"app 发不发某个头"**：那是拦截器链之前的原始
+   Request；`x-cp-s` 由 application interceptor 追加，只有 `Response.request()` /
+   `Request$Builder.addHeader` 处才看得到。这就是"app 请求头里没有 x-cp-s"的错误来源。
+2. **`X-Signature` 的 PCID 是 `coupang-app` 第 9 段**（第 20 段重复），与 17/17 抓包
+   复现一致；此前"第 12 段 / 28 段描述符"的说法有误（本项目头为 27 段，第 12 段是 1 位
+   序号值），`signer.py` 已改回 `_PCID_FIELD = 9`。更关键的是：2026-12-03 A/B 证明
+   **服务端根本不校验 `X-Signature`**（`/v3/intro`、brand-shop 用正确签名 / 垃圾签名 /
+   完全不带该头均 `200 RET0000`），所以 PCID 取哪一段对匿名路由准入**没有影响**——它只
+   决定客户端复现是否逐字节一致。详见 `data/live_2026-12-03/FETCH-LOG.md` 的 A/B。
+
+工程化配套：`frida_signer/sign_client.py`（**attach** 桥，替代会超时的 spawn；
+脚本被销毁自动重连）、`fetch_agent.js`（原生 signer RPC + 在 app 内发 GET）、
+`coupang_crawler.py --home N --signer frida`、`selftest_home.py`（离线解析自测）。
+详见 `docs/HOME-MAIN.md`，准入矩阵见 `docs/API-INVENTORY.md`。

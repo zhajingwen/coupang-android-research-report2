@@ -12,9 +12,16 @@ token captured from the app's own signer on an instrumented emulator
 ```
 X-Signature = SHA-256( X-Timestamp + pcid.takeLast( lastDigit(pcid) ) )
 ```
-Keyless. The only input is the PCID (a device install id). Implemented in
-`crawler/signer.py::sign_x_signature`, matched 17/17 against on-wire captures.
-Run `python3 crawler/signer.py` to reproduce.
+Keyless. The only input is the PCID (a device install id, `coupang-app` field 9).
+Implemented in `crawler/signer.py::sign_x_signature`, matched 17/17 against on-wire
+captures. Run `python3 crawler/signer.py` to reproduce.
+
+> **Server-side enforcement — none (verified 2026-12-03).** The 17/17 match above is a
+> faithful reproduction of what the *client* sends; it is **not** evidence that the
+> server checks the value. A live A/B on `/v3/intro` and brand-shop returned `200
+> RET0000` with a correct signature, a garbage 64-hex value, and with the
+> `X-Signature`/`X-Timestamp` headers removed entirely. So on the anonymous routes
+> X-Signature gates nothing — admission there is L1 (TLS) + L2 (KR IP).
 
 ---
 

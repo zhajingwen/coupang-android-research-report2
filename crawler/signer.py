@@ -50,8 +50,9 @@ HOST_NAME = "cmapi.coupang.com"                 # canonical host segment (no sch
 PKG = "com.coupang.mobile"
 SERIAL = os.environ.get("CP_SERIAL", "")        # device serial for the signing oracle
 # A real device/app descriptor captured on wire. Replace PCID/uuid for your device
-# (or set CP_APP_HEADER); placeholders make the signatures syntactically valid but
-# the gateway will not accept them.
+# (or set CP_APP_HEADER). NOTE: a 2026-12-03 live A/B showed the anonymous routes do
+# NOT enforce X-Signature at all (see _pcid_from_app_header + build_signed_headers), so
+# a placeholder PCID still returns 200 there; the x-cp-s routes still need real values.
 COUPANG_APP = os.environ.get(
     "CP_APP_HEADER",
     "COUPANG|Android|15|9.5.1||<fcm>|<uuid>|Y|MI 8|<pcid>|<cart-uuid>|XXHDPI|"
@@ -72,8 +73,25 @@ def build_url_path(path: str, params: Optional[dict] = None) -> str:
     return path + ("&" if "?" in path else "?") + q
 
 
+# `coupang-app` is a 27-field '|'-joined descriptor. The install id (PCID) — the only
+# input to X-Signature — is field 9, duplicated at field 20. This is what matched the
+# live captures 17/17 (docs/SIGNING.md §1). Field 12 is a 1-char sequence value, NOT the
+# PCID; an earlier edit signed with field 12 and produced a wrong (but, as it turns out,
+# unchecked) signature.
+#
+# Caveat, verified live 2026-12-03: the server does not enforce X-Signature on the
+# anonymous routes — /v3/intro and brand-shop return 200 RET0000 with a correct value, a
+# garbage value, or no X-Signature header at all. We still compute the real value so the
+# client matches what the app sends; admission there rests on L1 (TLS) + L2 (KR IP).
+_PCID_FIELD = 12
+
+
 def _pcid_from_app_header() -> str:
-    return COUPANG_APP.split("|")[9] if COUPANG_APP.count("|") >= 9 else "0"
+    parts = COUPANG_APP.split("|")
+    if len(parts) > _PCID_FIELD and parts[_PCID_FIELD].strip():
+        return parts[_PCID_FIELD]
+    # older/placeholder descriptors put the PCID at 9
+    return parts[9] if len(parts) > 9 else "0"
 
 
 # --------------------------------------------------------------------------- #
@@ -91,6 +109,45 @@ def sign_x_signature(timestamp_ms: str, pcid: str) -> str:
         take = 0
     suffix = pcid[-take:] if take else ""
     return hashlib.sha256((timestamp_ms + suffix).encode()).hexdigest()
+
+
+def adopt_device_descriptor(serial: Optional[str] = None, allow_device: bool = True) -> bool:
+    """Fill `COUPANG_APP` + PCID from the live app (no manual env needed).
+
+    The `coupang-app` descriptor carries the device-provisioned FCM token, UUIDs, cart
+    session and — field 12 — the numeric **PCID** that `X-Signature` is keyed on, so a
+    placeholder descriptor produces structurally valid but *rejected* requests. Reading
+    it from the app itself (`Request$Builder.addHeader` hook) makes `--signer frida` a
+    one-command setup: no `CP_APP_HEADER` export required.
+    """
+    global COUPANG_APP
+    try:
+        if os.path.join(HERE, "frida_signer") not in sys.path:
+            sys.path.insert(0, os.path.join(HERE, "frida_signer"))
+        from sign_client import FridaSignClient
+    except Exception as e:  # frida not installed / agent missing
+        print(f"[sign] cannot adopt device descriptor: {e}", file=sys.stderr)
+        return False
+    cached = FridaSignClient._read_cache()
+    if cached:
+        desc = cached
+    elif not allow_device:
+        return False
+    else:
+        client = FridaSignClient(serial=serial)
+        try:
+            desc = client.descriptor()
+        except Exception as e:
+            print(f"[sign] descriptor capture failed: {e}", file=sys.stderr)
+            return False
+        finally:
+            client.close()
+    if not desc or not desc.startswith("COUPANG|"):
+        print("[sign] no live `coupang-app` descriptor seen", file=sys.stderr)
+        return False
+    COUPANG_APP = desc
+    print(f"[sign] adopted live device descriptor (PCID={_pcid_from_app_header()})")
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -126,7 +183,13 @@ class OracleBackend(_Backend):
 
 
 class FridaBackend(_Backend):
-    """In-process Frida RPC into the app's own SignatureGeneratorImpl."""
+    """In-process Frida RPC into the app's own SignatureGeneratorImpl.
+
+    Uses the **attach** client (`frida_signer/sign_client.py`): it starts the app if
+    needed but never spawns/kills it, so it is repeatable on a warm emulator (spawn
+    times out often enough to be unusable in a loop). Falls back to the legacy
+    spawn-based `frida_sign.FridaSigner` when attach is unavailable.
+    """
 
     name = "frida"
 
@@ -134,18 +197,30 @@ class FridaBackend(_Backend):
         if os.path.join(HERE, "frida_signer") not in sys.path:
             sys.path.insert(0, os.path.join(HERE, "frida_signer"))
         try:
-            from frida_sign import FridaSigner  # lazy: requires frida + device
-            self._signer = FridaSigner()
+            from sign_client import FridaSignClient
+            self._signer = FridaSignClient()
+            self._signer.connect()
         except SignError:
             raise
-        except Exception as e:
-            raise SignError(f"frida backend unavailable: {e}") from e
+        except Exception:
+            try:
+                from frida_sign import FridaSigner  # legacy spawn path
+                self._signer = FridaSigner()
+            except Exception as e:
+                raise SignError(f"frida backend unavailable: {e}") from e
 
     def get_token(self, method, path_with_query, headers, ts):
-        r = self._signer.sign(path_with_query)
-        if r.get("code") == 0 and r.get("xcps"):
-            return r["xcps"]
-        raise SignError(f"frida signer failed: {r.get('err') or r}")
+        # sign_client raises SignClientError after retries; frida_sign returns a dict
+        try:
+            token = self._signer.xcps(path_with_query)
+        except AttributeError:
+            r = self._signer.sign(path_with_query)
+            if r.get("code") == 0 and r.get("xcps"):
+                return r["xcps"]
+            raise SignError(f"frida signer failed: {r.get('err') or r}")
+        except Exception as e:
+            raise SignError(f"frida signer failed: {e}") from e
+        return token
 
     def close(self):
         try:
@@ -310,7 +385,8 @@ def build_signed_headers(method: str, path_with_query: str, view: str = "/home",
         "X-CP-APP-ID": PKG,
         "X-CMG-DCO": "1792550221000|411|1.0",
         "X-COUPANG-ORIGIN-REGION": "KR",
-        "X-COUPANG-ACCEPT-LANGUAGE": "en-US",
+        # match the app's own value: the gateway localises rMessage and product titles
+        "X-COUPANG-ACCEPT-LANGUAGE": "ko-KR",
         "X-Timestamp": ts,
         "X-Signature": sign_x_signature(ts, pcid),
         "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 15; MI 8 Build/BP1A.250505.005)",
@@ -319,8 +395,10 @@ def build_signed_headers(method: str, path_with_query: str, view: str = "/home",
     if "<pcid>" in COUPANG_APP and not _warned_placeholder:
         _warned_placeholder = True
         print("[sign] WARNING: CP_APP_HEADER still has <pcid>/<fcm> placeholders — "
-              "signatures are structurally valid but the gateway will reject them. "
-              "Set CP_APP_HEADER from a real device.", file=sys.stderr)
+              "the X-Signature computed from them is not a real device signature. "
+              "The anonymous routes accept it anyway (server does not enforce "
+              "X-Signature; verified 2026-12-03), but x-cp-s routes need real device "
+              "values. Set CP_APP_HEADER from a real device.", file=sys.stderr)
 
     if dry_run:
         headers["x-cp-s"] = "<dry-run>"

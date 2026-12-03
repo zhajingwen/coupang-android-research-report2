@@ -17,8 +17,9 @@
 | 用真机签名抓更多路由 | **live + oracle/frida/offline** | 设备/模拟器或 `libcdssdk.so` | 见 `SIGNING.md` |
 | 只想看已采好的结果 | 直接读 `data/live_2026-12-03/` | 无 | 0 秒 |
 
-> `home/main`、PDP、搜索属于受保护路由（403），**任何模式都不承诺能拿到**；
-> 本项目的目标是匿名可达的公开目录面。
+> `home/main` 已打通：带 app 现签的 `x-cp-s` 即 200（`--signer frida`，见文末
+> “首页信息流”一节与 [`HOME-MAIN.md`](HOME-MAIN.md)）。PDP / 搜索带同一令牌仍 403，
+> 那两档才是 Play Integrity `STRONG` 边界。
 
 ---
 
@@ -82,7 +83,8 @@ python3 coupang_crawler.py --home 1 --dry-run
 ```
 
 > 看到 `WARNING` 是正常的：默认 `CP_APP_HEADER` 是占位符。dry-run 仍能验证 URL 拼接、
-> 查询参数编码和签名头组装；真实 live 前必须换成真实设备值（见 §3.4）。
+> 查询参数编码和签名头组装。实测匿名路由（intro/categories/brand-shop/rating）**不校验
+> `X-Signature`**，占位符也能 200；但 `x-cp-s` 路由（home/PDP/search）仍需真实设备值（见 §3.4）。
 
 ---
 
@@ -93,7 +95,7 @@ python3 coupang_crawler.py --home 1 --dry-run
 - [ ] Python **3.9+**
 - [ ] `curl_cffi`（Akamai TLS 指纹；不装会退化为 `requests`，大概率 edge 403）
 - [ ] **韩国出口 IP**：本地韩国网络，或 `crawler/proxies.txt` 代理池
-- [ ] **真实 `CP_APP_HEADER`**（含设备 `pcid`；占位符会被网关拒绝）
+- [ ] **真实 `CP_APP_HEADER`**（仅 `x-cp-s` 路由需要；匿名路由不校验 `X-Signature`，占位符也可）
 - [ ] 二选一签名方式：
   - `--signer none`：只发 `X-Signature`，仅适用于已实测放行的路由
   - `--signer oracle/frida/offline`：产出合法 `x-cp-s`（需要设备或 `.so`）
@@ -131,8 +133,10 @@ Akamai edge 403。
 
 ### 3.4 配置真实 app 身份（`CP_APP_HEADER`）
 
-`X-Signature` 的唯一秘密输入是 `pcid`（安装级设备 ID，SharedPreferences `wl_pcid`）。
-默认头里的 `<pcid>/<fcm>/<uuid>` 只是占位符，网关会拒绝。用你自己设备的真实值：
+`X-Signature` 的唯一输入是 `pcid`（安装级设备 ID，`coupang-app` 第 9 段，
+SharedPreferences `wl_pcid`）。实测**匿名路由不校验 `X-Signature`**，默认头里的
+`<pcid>/<fcm>/<uuid>` 占位符也能 200；但 `x-cp-s` 路由（home/PDP/search）需要真实
+设备值。用你自己设备的真实值：
 
 ```bash
 export CP_APP_HEADER='COUPANG|Android|15|9.5.1||<fcm>|<uuid>|Y|MI 8|<pcid>|<cart-uuid>|XXHDPI|1|0||wifi|-1|||Asia/Seoul|<pcid>||1080|420|-1|1.0|true'
@@ -165,9 +169,10 @@ python3 coupang_crawler.py --sid --live --signer none --max-retries 1
 [stats] ok=1 retries=0 empty=0 edge403=0 gateway403=0 errors=0
 ```
 
-- 出现 `[sid]` + `ok=1`：出口、TLS、`X-Signature` 都对了。
+- 出现 `[sid]` + `ok=1`：出口、TLS 都对了（intro 不校验 `X-Signature`）。
 - `EdgeBlocked`：IP 不是韩国 / TLS 指纹不对 → 换代理、装 `curl_cffi`。
-- `GatewayDenied`：`CP_APP_HEADER` 仍是占位符或设备值不对。
+- intro 是匿名路由，不校验 `X-Signature`，占位符头也能成功；若仍失败基本是 L1/L2
+  （TLS / 韩国出口）问题，而非签名或 `CP_APP_HEADER`。
 
 ### 3.6 目标数据一：品牌商品（最常用）
 
@@ -232,8 +237,9 @@ python3 coupang_crawler.py --home 1 --live --signer none --max-retries 1
 [stats] ... gateway403=1 ...
 ```
 
-`home/main` 在匿名 + 低设备信任下是确定性 403，代码会 **fail-fast**（不浪费重试）。
-PDP（卖家字段）与搜索同理，属于 Play Integrity `STRONG` 边界，本项目不实现。
+`home/main` 不带 `x-cp-s` 时是确定性 403，代码 **fail-fast**（不浪费重试）；
+`--signer frida` 会现签令牌，因此 200。PDP（卖家字段）与搜索带令牌仍 403，
+属于 Play Integrity `STRONG` 边界，本项目不实现。
 
 ---
 
@@ -303,8 +309,9 @@ cd coupang-android-research-report-main/crawler
 | `--max-retries 1` | 失败最多再试 1 次（默认 3） |
 | `--timeout 60` | 单请求超时秒数 |
 
-> `--signer none` 只对已实测放行的路由有效（intro / categories / brand-shop /
-> rating-summary / bestReview）。`home/main`、PDP、搜索即使加签名也不保证放行。
+> `--signer none` 只对 `X-Signature` 就放行的路由有效（intro / categories / brand-shop /
+> rating-summary / bestReview）。`home/main` 额外需要 `x-cp-s`（`--signer frida`）；
+> PDP / 搜索即使带令牌也不放行。
 
 ---
 
@@ -352,7 +359,7 @@ coupang_crawler.py   CLI / 解析 / 输出（products, categories, reviews）
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `[sign] WARNING: CP_APP_HEADER still has <pcid>...` | 默认占位符 | 设真实 `CP_APP_HEADER`（§3.4） |
+| `[sign] WARNING: CP_APP_HEADER still has <pcid>...` | 默认占位符（匿名路由**不校验** `X-Signature`，可忽略） | 仅 `x-cp-s` 路由需设真实 `CP_APP_HEADER`（§3.4） |
 | `[fatal] SignError: x-cp-s oracle unavailable` | 默认 oracle 找不到设备/探针 | 用 `--signer none`（放行路由）或 `frida/offline`，或设 `CP_SERIAL` |
 | `[fatal] EdgeBlocked: edge 403 (Akamai)` | IP 非韩国 / TLS 指纹不对 | `python3 proxies.py --check`；装 `curl_cffi`；换 KR 移动代理 |
 | `[fatal] GatewayDenied: gateway 403 ... RET9999` | 路由 × 设备信任拒绝（PDP/home/search） | **不要重试**；换匿名可达路由 |
@@ -392,3 +399,16 @@ coupang_crawler.py   CLI / 解析 / 输出（products, categories, reviews）
 | `docs/SECURITY-MODEL.md` | 8 层防御模型（L1–L8） |
 | `docs/ANALYSIS-AND-DESIGN.md` | 目标分析、方案设计、重试/监控/数据质量 |
 | `data/live_2026-12-03/FETCH-LOG.md` | 本次实测请求日志与复现命令 |
+
+
+## 首页信息流（home/main，2026-12-03 打通）
+
+```bash
+export CP_SERIAL=emulator-5554
+export CP_APP_HEADER="$(python3 crawler/frida_signer/sign_client.py --captured | python3 -c 'import sys,json;print(json.load(sys.stdin)["app"])')"
+cd crawler && python3 coupang_crawler.py --home 10 --live --signer frida
+# -> data/home_feed.jsonl（43 张卡 / 37 unique），data/raw/home_p*.json
+```
+
+门槛是 `x-cp-s`：只发 `X-Signature` 仍 403。细节与 A/B 证据见
+[`HOME-MAIN.md`](HOME-MAIN.md)。

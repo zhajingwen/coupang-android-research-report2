@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 # raw API captures from live/dry-run
 data/raw/
+
+# device descriptor cache (contains live device identifiers)
+.cache/

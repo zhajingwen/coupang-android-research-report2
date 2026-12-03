@@ -36,10 +36,22 @@ Measured with the app's own OkHttp stack, logcat cleared and polled per request.
 | **200** | RET0000 | GET | `/modular/v1/pages/11/products/brand-shop` | no | low |
 | **200** | RET0000 | GET | `/v3/review/bestReview` | no | low |
 | **200** | RET0000 | GET | `/v3/review/rating-total-summary` | no | low |
+| **200** | RET0000 | GET | `/modular/v1/pages/32/home/main?apiCall=true` (**+`x-cp-s`**) | no | token |
+| **403** | RET9999 | GET | `/modular/v1/pages/32/home/main` (no `x-cp-s`) | no | none |
 | **403** | RET9999 | GET | `/modular/v1/endpoints/2333/sdp/v2/platform/products/{id}` (**PDP**) | no | **STRONG** |
 | **403** | RET9999 | GET | `/modular/v1/pages/47/sdp-atf-ads/{id}/{vi}` | no | **STRONG** |
 | **403** | RET9999 | GET | `/modular/v1/pages/43/search-home` | no | **STRONG** |
 | 404 | RET0400 | GET | `/v3/products/search` (legacy) | — | — |
+
+**Admission is per-route and layered** (2026-12-03 update):
+
+- `X-Signature` only → `/v3/*`, brand-shop: **200**; `home/main`, PDP, `search-home`: **403**.
+- `+ x-cp-s`（app 现签令牌）→ `home/main`: **200**; PDP / `search-home` / `viewer/search`: still **403**.
+
+So `x-cp-s` is the **device-trust admission token** for the modular *page* tier; PDP and
+search sit one tier higher. See [`HOME-MAIN.md`](HOME-MAIN.md) for the A/B evidence
+(including that a token minted for another path is also accepted — it is a credential,
+not a per-request MAC).
 
 **Reading:** `200` and `403` coexist on one IP/session/signature — admission is **per registered route (method + path template) × device trust**, not per-IP and not per-signature. The 403s carry `RET9999 시스템 오류` with an edge-echoed `rand` (IP + timestamp), consistent with a gateway integrity gate rather than a business error.
 
@@ -58,3 +70,26 @@ rData.nextPageKey : "123|20"   # pagination cursor
 rData.totalCount  : 17711
 ```
 One captured Nike page = 20 `PRODUCT_VITAMIN` cards, `totalCount` 17,711 → ~886 pages available. The PoC collects page 1 from the bundled fixture (offline) and demonstrates the exact parse + 9-field mapping.
+
+## Home-feed response shape (`pages/32/home/main`, 200 with `x-cp-s`)
+```
+rData.entityList[]            # 4–6 entities per page
+rData.nextPageKey             # "|S1" first, then protobuf-base64 cursors
+rData.requestUris.asyncProductUris   # e.g. .../125728/lapse-promotion-widget-data
+
+entity.type == "DYNAMIC_TEMPLATE" -> entity.template.variableFacade
+    .carouselItemVariableFacades[].variableMap = {
+        productId, itemId, vendorItemId, productTitle, mainImage,
+        starRating, starRatingCount, discountRate: "24%",
+        deliveryBadgeV2, deliverySpeedTag, actionMoveSdpDetail: "coupang://product?pId=..."
+    }
+entity.type == "UWIDGET_ENTITY" -> widget.data.viewPagerItems   (banner carousel)
+entity.type == "LINK_GROUP"     -> links[]                      (quick grid 2xN)
+entity.type == "DUMMY"          -> asyncUrlKey                  (async widget data)
+entity.type == "ON_SCREEN_GHOST_LOG"                            (exposure only, no content)
+```
+Captured 2026-12-03: 10 pages → 37 de-duplicated products (pages 2/5/6 carry the
+carousels; the rest are banners + exposure logs), sections
+`personalized_ads / related_ads / keep_shopping_ads / personalized_2_ads`,
+`starRating` 37/37, `discountRate` 23/37, delivery badges 25/37, deep link 37/37.
+**No price** on home cards (price is template/PDP-side) — unlike brand-shop `displayItem`.

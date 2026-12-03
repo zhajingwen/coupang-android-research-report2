@@ -90,9 +90,11 @@ GET /modular/v1/endpoints/{endpointId}/{resource}   # ~280 个编号端点（组
 | `User-Agent` | `Dalvik/2.1.0 (Linux; U; Android 15; MI 8 Build/…)` |
 | `x-cp-s` | 见 §1.3；匿名可达路由可不带（实测） |
 
-> `coupang-app` 中的 `pcid` 是安装级设备 ID，也是 `X-Signature` 的唯一秘密输入。
-> 仓库默认值含 `<pcid>` 占位符：结构合法但网关会拒绝；真实运行需从设备读取
-> （SharedPrefs `wl_pcid`）或直接设置 `CP_APP_HEADER`。
+> `coupang-app` 中的 `pcid`（**第 9 段**，第 20 段重复）是安装级设备 ID，也是
+> `X-Signature` 的唯一输入。**但实测该签名不被服务端校验**：2026-12-03 对 `/v3/intro`、
+> brand-shop 做 A/B —— 正确签名 / 垃圾签名 / 完全不带 `X-Signature` 头均返回
+> `200 RET0000`。因此占位符 `pcid` 不影响这些匿名路由；`x-cp-s` 路由仍需真实设备值。
+> pcid 可从设备 `SharedPrefs wl_pcid` 读取，或直接设置 `CP_APP_HEADER`。
 
 ### 1.2 `X-Signature`（可离线复现）
 
@@ -101,7 +103,9 @@ X-Signature = SHA-256( X-Timestamp + pcid.takeLast(lastDigit(pcid)) )
 ```
 
 - `lastDigit(pcid)`：pcid 末位字符的数值 `n`，取 pcid 末尾 `n` 个字符（0 → 空串）。
-- 无密钥、无设备绑定；对 17/17 条真实抓包逐字节一致。
+- 无密钥、无设备绑定；对 17/17 条真实抓包逐字节一致（此为**客户端复现**）。
+- **服务端不强制**：值错误、甚至不带该头，匿名路由仍 `200`（见 §1.1 的 A/B）。客户端
+  仍按上式计算，只为匹配 app 真实发送值。
 - 代码：`crawler/signer.py:sign_x_signature()`；自测 `python3 crawler/signer.py`。
 
 ### 1.3 `x-cp-s`（原生 token，14 段规范化串）
@@ -207,7 +211,8 @@ Host: cmapi.coupang.com
 | — | — | 本次实测无查询参数；`cmapi` 调用时 `need_sid=False` |
 
 **签名与准入**：只带 `X-Signature`、不带 `x-cp-s`，实测 `200 RET0000`（低设备信任）。
-未单独验证“完全不带签名”的情形；按项目模型，`X-Signature` 为网关基础层。
+2026-12-03 A/B 进一步证明：**连 `X-Signature`（及 `X-Timestamp`）一起删掉仍 `200
+RET0000`** —— 该头不被服务端强制，这条路由的准入只取决于 L1（TLS）+ L2（KR 出口）。
 
 **响应结构**（真实抓包，sid 截断）：
 
@@ -507,21 +512,62 @@ GET /modular/v1/pages/32/home/main?apiCall=true&cartSessionId=<sid> HTTP/1.1
 | `cartSessionId` | 是 | 访客会话 |
 | `nextPageKey` | 否 | 翻页游标（`cmapi.home_main()` 支持） |
 
-**准入**：2026-12-03 真实请求（`X-Signature` only、无 `x-cp-s`）返回
-**403 `RET9999`**，body 为网关错误页。该 403 是确定性的路由级拒绝，`cmapi` 会
-fail-fast、不重试（计入 `gateway403`）。本次未用有效 `x-cp-s` 重测；按路由模型，
-该路由要求高于匿名的设备信任，**不尝试绕过**。
+**请求头（关键）**
 
-**响应结构**：未能取得 200 样本，故不下断言。`coupang_crawler.py:parse_home()`
-按模块化页面通用结构做防御式解析（`rData.entityList` / `nextPageKey` /
-`layoutList`，并输出实体类型普查）；拿到合法设备后可复用。
+```http
+x-cp-s: <base64 准入令牌>        ← 这条路由的准入关键
+X-Timestamp: <ms>
+X-Signature: SHA256(X-Timestamp + PCID 末 N 位)    # N = PCID 末位数字
+x-view-name: /home
+coupang-app: COUPANG|Android|14|9.5.1||…
+```
+
+**准入**（2026-12-03 实测，同设备 / 同出口 IP / 同头集）：
+
+| 变体 | 结果 |
+|---|---|
+| 只发 `X-Signature`（旧 `--signer none`） | **403 `RET9999`**（确定性，`cmapi` fail-fast） |
+| 追加 app 现签的 `x-cp-s` | **200 `RET0000`**，`rData.entityList` |
+| `x-cp-s` 为另一条 path 签出 | **200 `RET0000`** —— 令牌是设备信任凭证，不做逐字节 path 比对 |
+
+所以 `home/main` 的旧结论（"设备完整性门槛"）**已修正**：门槛是 `x-cp-s`，
+带上即通；PDP（2333）/ `search-home` 带同一令牌仍 403，那两档才是更高准入。
+完整记录见 [`HOME-MAIN.md`](HOME-MAIN.md)。
+
+**响应结构**（真实 200 样本）
+
+```
+rData.entityList[]   # 4~6 个实体/页
+rData.nextPageKey    # 首页游标 "|S1"，之后是 protobuf base64 长串
+rData.pageUUID / requestPosition / nextUrl / requestUris / expiresAt
+```
+
+| entity.type | 内容 |
+|---|---|
+| `UWIDGET_ENTITY` | banner 轮播（`widget.data.viewPagerItems`） |
+| `LINK_GROUP` | 快捷宫格 |
+| `BANNER` | 单图 banner |
+| `DUMMY` | 占位（`asyncUrlKey`） |
+| `DYNAMIC_TEMPLATE` | **商品轮播**：`template.variableFacade.carouselItemVariableFacades[].variableMap` |
+| `ON_SCREEN_GHOST_LOG` | 曝光日志（无内容） |
+| `LINK` | 后续请求地址（如 `/modular/v1/endpoints/1/recommendation/feeds`） |
+
+商品卡字段（`variableMap`）：`productId / itemId / vendorItemId / productTitle /
+mainImage / starRating / starRatingCount / discountRate("24%") /
+deliveryBadgeV2 / deliverySpeedTag / actionMoveSdpDetail(coupang://product?…)`。
+**首页卡不含价格**（价格在模板渲染 / PDP）；`parse_home()` 对 `listPrice/salePrice`
+留 `null`，并用 `source="home_feed"` 与目录卡区分。
 
 **CLI**
 
 ```bash
-python3 coupang_crawler.py --home 2 --live     # 预期：gateway403=1，fail-fast
-python3 coupang_crawler.py --home 1 --dry-run  # 只打印计划
+python3 coupang_crawler.py --home 10 --live --signer frida   # 10 页 -> data/home_feed.jsonl
+python3 coupang_crawler.py --home 1 --dry-run                # 只打印计划
+python3 -I selftest_home.py                                  # 离线解析自测（fixtures）
 ```
+
+`--signer frida` 走 attach 版设备桥（`frida_signer/sign_client.py`）：启动/复用 app、
+调用其原生 `SignatureGeneratorImpl.signData` 取 `x-cp-s`，脚本被销毁会自动重连。
 
 ---
 

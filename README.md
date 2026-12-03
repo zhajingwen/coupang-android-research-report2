@@ -14,7 +14,8 @@ product/promotion data, built against the Android app `com.coupang.mobile` 9.5.1
 
 - **Crypto + protocol layers fully reproduced:** Akamai TLS fingerprint, keyless `X-Signature` (17/17 match, reproduced offline), native `x-cp-s` token, guest session `sid`.
 - **7 of 9 target fields collected with no login** via the `brand-shop` modular route.
-- **The remaining wall is hardware, not software:** high-value routes (PDP / search) require **Play Integrity `STRONG` + hardware Key Attestation**. This is characterized precisely (see docs) rather than bypassed.
+- **`home/main` is open (2026-12-03):** the personalized homepage (`GET /modular/v1/pages/32/home/main`) now returns **200 `RET0000`** once the request carries the app's own **`x-cp-s`** admission token — the earlier "hard 403" was measured with `X-Signature` only. See [`docs/HOME-MAIN.md`](docs/HOME-MAIN.md).
+- **The remaining wall is hardware, not software:** PDP / search still return **403 `RET9999`** *with* a valid `x-cp-s`, i.e. one admission tier higher (Play Integrity `STRONG` + hardware Key Attestation). Characterized, not bypassed.
 
 ---
 
@@ -63,7 +64,7 @@ with jitter, empty-shell refresh, per-run stats, raw-response capture):
 ```bash
 cd crawler
 python3 coupang_crawler.py --sid --live                          # GET /v3/intro -> guest sid
-python3 coupang_crawler.py --home 2 --live                       # GET pages/32/home/main (paged)
+python3 coupang_crawler.py --home 10 --live --signer frida       # home/main -> 200 (x-cp-s required)
 python3 coupang_crawler.py --categories --live                   # GET /v3/categories/all
 python3 coupang_crawler.py --reviews --product-id 9724755552 --live  # bestReview + rating summary
 python3 coupang_crawler.py --brand "나이키" --pages 3 --live      # brand-shop product list
@@ -85,13 +86,16 @@ Signing backends (`--signer`, or `CP_SIGNER`):
 | `offline` | `enc_oracle` Unicorn oracles + issued token, wired through `XcpsBuilder` | `CP_SO_PATH=libcdssdk.so`, `unicorn`, `CP_TOKEN_FILE` |
 | `none` | no token; `--live --signer none` sends unsigned requests (X-Signature only) | nothing |
 
-> **Live verification (2026-12-03, real KR-mobile egress, X-Signature only, no `x-cp-s`):**
-> `/v3/intro`, `/v3/categories/all`, brand-shop and `rating-total-summary` returned **200**
-> (60 Nike products across 3 pages, 241 unique category ids, aggregate rating); `home/main`
-> returned **403 RET9999** (gateway admission, deterministic); `bestReview` is a *global*
-> review feed (productId not honored; PII-adjacent fields, not collected). Evidence and
-> curated outputs: `data/live_2026-12-03/` (FETCH-LOG.md + JSONL). Signature enforcement is
-> therefore **per route**, not global.
+> **Live verification — two passes, both 2026-12-03:**
+> 1. **`X-Signature` only** (`--signer none`, KR mobile egress): `/v3/intro`,
+>    `/v3/categories/all`, brand-shop and `rating-total-summary` → **200** (60 Nike products
+>    across 3 pages, 241 unique category ids); `home/main` → **403 RET9999**. Evidence:
+>    `data/live_2026-12-03/`.
+> 2. **`+ x-cp-s`** (app's own token through the attach bridge): `home/main` → **200
+>    RET0000**; 10 pages → 37 de-duplicated product cards (`data/home_feed.jsonl`). PDP (2333),
+>    `search-home` and `viewer/search` stay **403** with the same token.
+> `bestReview` is a *global* review feed (productId not honored; PII-adjacent fields, not
+> collected). Admission is therefore **per route × credential tier**, not global.
 
 > Status note: the headline signing docs are from 2026-11-30; `enc_oracle/TAIL-ANALYSIS.md`
 > Round 10 (2026-12-03) reports s1 assembled fully offline (38/38 M vectors). The
@@ -111,9 +115,9 @@ CP_SERIAL=<device> python3 crawler/coupang_crawler.py --brand "나이키" --page
   mobile across SKT/KT/LG U+ + a Geonode KR endpoint); `proxies.py` rotates a sticky IP
   per page. `--check` confirmed 10/11 return Korean carrier IPs (the Geonode endpoint
   currently returns `407 Proxy Authentication Required`; replace or drop it).
-- **PDP / search are deliberately absent** — they are gated by Play Integrity `STRONG`
-  hardware attestation (L6), an access-control boundary this project characterizes
-  rather than bypasses.
+- **PDP / search are deliberately absent** — even with a valid `x-cp-s` they return
+  403 `RET9999`, i.e. gated by Play Integrity `STRONG` hardware attestation (L6), an
+  access-control boundary this project characterizes rather than bypasses.
 
 ---
 
@@ -127,22 +131,28 @@ coupang-research/
 │   ├── QUICKSTART.md             ← ★ 快速启动（中文：30 秒离线 / dry-run / live）
 │   ├── API-REFERENCE.md          ← ★ 全接口详解（中文：逐接口参数/响应/准入/CLI）
 │   ├── SECURITY-MODEL.md         ← 8-layer defense-in-depth model
-│   └── API-INVENTORY.md          ← endpoints + route-admission matrix
+│   ├── API-INVENTORY.md          ← endpoints + route-admission matrix
+│   └── HOME-MAIN.md              ← ★ pages/32/home/main 打通记录（x-cp-s 是门槛）
 ├── crawler/
 │   ├── coupang_crawler.py        ← ★ runnable PoC (offline default, live optional)
 │   ├── cmapi.py                  ← ★ signed transport: all admitted routes, retry, sid, stats
 │   ├── signer.py                 ← X-Signature (offline) + pluggable x-cp-s backends
 │   ├── proxies.py                ← Korea egress pool loader + rotation (L2)
 │   ├── xcps.py                   ← x-cp-s structure + pure-Python builder + live-token validator
+│   ├── selftest_home.py          ← offline home/main parser test (fixtures, stdlib only)
 │   ├── s1_cascade.py             ← s1 = keyless 3-stage SHA-256 cascade (verified 14/14)
 │   ├── frida_signer/             ← host-side x-cp-s signer (Frida RPC into the real native signer)
-│   │   ├── frida_sign.py         ·   replaces the am-broadcast/logcat oracle; returns code-0 tokens
+│   │   ├── sign_client.py        ·   ★ attach bridge: sign / captured / in-app fetch (+ auto-reconnect)
+│   │   ├── fetch_agent.js(.compiled.js) · the Frida agent behind sign_client.py
+│   │   ├── frida_sign.py         ·   legacy spawn-based signer (spawn can time out on a warm emulator)
 │   │   ├── capture_dss.js        ·   analysis harness: captures the native signing I/O boundary
 │   │   ├── agent.js  agent.compiled.js  (prebuilt w/ frida-java-bridge; no npm needed)
 │   ├── proxies.txt               ← KR proxy credentials (gitignored; live-mode only)
 │   └── requirements.txt          ← live-mode only
 ├── fixtures/
 │   ├── brandshop_nike_page1.json ← real captured API response (offline input)
+│   ├── home_main_skeleton.json   ← real home/main page-1 skeleton (nextPageKey "|S1")
+│   ├── home_feed_page2.json      ← real home/main feed page (15 product cards)
 │   ├── xcps_live_token.txt       ← real x-cp-s token (deterministic-field validation)
 │   └── s1_cascade_vectors.json   ← 14 live (H0,H1,M,s1) vectors (hashes only, no device IDs)
 └── data/
