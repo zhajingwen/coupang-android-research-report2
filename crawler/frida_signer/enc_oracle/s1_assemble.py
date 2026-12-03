@@ -50,8 +50,31 @@ def _crc32_le(data: bytes) -> bytes:
 
 
 def build_seam(encA_out: bytes, encB_out: bytes) -> bytes:
-    """The 6-byte seam M[32:38], purely from the two enc outputs."""
+    """The 6-byte seam M[32:38], purely from the two enc outputs.
+
+    Legacy rule recovered from the 38 `signData` M-captures (see TAIL-ANALYSIS Round 10):
+    `seam = [encB[2], encB[3]^0x07] ‖ crc32_le(encA‖encB)`. Kept for those vectors.
+    """
     return bytes([encB_out[2], encB_out[3] ^ 0x07]) + _crc32_le(encA_out + encB_out)
+
+
+def build_seam_v2(encA_out: bytes, encB_out: bytes) -> bytes:
+    """Seam rule re-fitted on 10 live `DeviceSecuritySdk.s` signings (2026-12-03).
+
+    With M captured at the SHA-256 core (`libcdssdk.so+0x165e78`, len=70) during
+    in-process `DeviceSecuritySdk.s(...)` calls, and with encB[2]&3 covering all four
+    residues, the byte-exact rule was:
+
+        seam[0]   = encB[2] ^ 0x02      (10/10; "encB[2]-2" only 7/10 — disproved)
+        seam[1]   = encB[3] ^ 0x37      (10/10; the legacy ^0x07 gave 0/10)
+        seam[2:6] = crc32_le(encA ‖ encB)   (10/10)
+
+    `SHA256(encA ‖ seam ‖ encB) == s1` held on every capture, so the M layout is
+    unchanged — only these two bytes differ from the legacy rule. Which rule the
+    server ever checks is unobservable: it accepts tokens minted for a *different*
+    path (see docs/HOME-MAIN.md §2), so `s1` is not request-bound server-side.
+    """
+    return bytes([encB_out[2] ^ 0x02, encB_out[3] ^ 0x37]) + _crc32_le(encA_out + encB_out)
 
 
 def assemble_M(encA_out: bytes, encB_out: bytes) -> bytes:

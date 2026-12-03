@@ -72,6 +72,9 @@ def _http_get(url: str, headers: dict, proxies: Optional[dict], timeout: float):
                         impersonate="chrome", timeout=timeout)
     except ImportError:
         import requests  # dev fallback; real app fingerprint needs curl_cffi
+        print("[http] WARNING: curl_cffi not installed — falling back to `requests` "
+              "without the app TLS fingerprint; Akamai (L1) will likely 403. "
+              "`pip install curl_cffi` for live mode.", file=sys.stderr)
         return requests.get(url, headers=headers, proxies=proxies, timeout=timeout)
 
 
@@ -221,7 +224,7 @@ class CmapClient:
                     self.stats["empty"] += 1
                     self._refresh_sid()
                     refreshed = True
-                    attempt -= 0  # refresh retry is free, not a backoff retry
+                    attempt -= 1  # refresh retry is free, don't spend the retry budget
                     continue
                 self.stats["ok"] += 1
                 return payload
@@ -267,6 +270,8 @@ class CmapClient:
         return payload
 
     def _save_raw(self, name: str, payload: Any) -> None:
+        if not self.raw_dir:
+            return
         os.makedirs(self.raw_dir, exist_ok=True)
         safe = "".join(c if c.isalnum() or c in "-_.|" else "_" for c in name)
         # `nextPageKey` cursors are long base64 blobs -> filesystem-safe short name

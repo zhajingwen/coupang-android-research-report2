@@ -981,7 +981,7 @@ python3 coupang_crawler.py --reviews --product-id 9727537520 --live --signer non
 | `data/raw/rating_9727537520.json` | 真实评分汇总 |
 | `data/raw/reviews_9727537520.json` | 真实 bestReview（含 PII，**不交付**） |
 | `data/live_2026-12-03/products_nike_60.jsonl` | 60 条 9 字段商品数据 |
-| `data/live_2026-12-03/categories_478.jsonl` | 478 行类目节点（241 唯一 ID） |
+| `data/live_2026-12-03/categories_478.jsonl` | 采集期原始抓取，478 行（未去重；241 唯一 ID）。采集器现默认按 categoryId 去重输出 241 行 |
 | `data/live_2026-12-03/rating_summary_9727537520.json` | 评分汇总策展版 |
 | `data/live_2026-12-03/FETCH-LOG.md` | 请求日志、发现、数据包说明、复现命令 |
 

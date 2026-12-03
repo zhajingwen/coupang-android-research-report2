@@ -14,7 +14,11 @@ product/promotion data, built against the Android app `com.coupang.mobile` 9.5.1
 
 - **Crypto + protocol layers fully reproduced:** Akamai TLS fingerprint, keyless `X-Signature` (17/17 match, reproduced offline), native `x-cp-s` token, guest session `sid`.
 - **7 of 9 target fields collected with no login** via the `brand-shop` modular route.
-- **`home/main` is open (2026-12-03):** the personalized homepage (`GET /modular/v1/pages/32/home/main`) now returns **200 `RET0000`** once the request carries the app's own **`x-cp-s`** admission token — the earlier "hard 403" was measured with `X-Signature` only. See [`docs/HOME-MAIN.md`](docs/HOME-MAIN.md).
+- **`home/main` is open (2026-12-03), and `x-cp-s` is now minted fully offline:**
+  `GET /modular/v1/pages/32/home/main` returns **200 `RET0000`** once the request carries
+  **`x-cp-s`**; the token is produced **on the host** (`s1` = pure Python + Unicorn `enc`
+  oracle over `libcdssdk.so`, no Frida/device). The earlier "hard 403" was measured with
+  `X-Signature` only. See [`docs/HOME-MAIN.md`](docs/HOME-MAIN.md).
 - **The remaining wall is hardware, not software:** PDP / search still return **403 `RET9999`** *with* a valid `x-cp-s`, i.e. one admission tier higher (Play Integrity `STRONG` + hardware Key Attestation). Characterized, not bypassed.
 
 ---
@@ -64,7 +68,8 @@ with jitter, empty-shell refresh, per-run stats, raw-response capture):
 ```bash
 cd crawler
 python3 coupang_crawler.py --sid --live                          # GET /v3/intro -> guest sid
-python3 coupang_crawler.py --home 10 --live --signer frida       # home/main -> 200 (x-cp-s required)
+python3 coupang_crawler.py --home 10 --live --signer offline     # home/main -> 200, host-side signing
+python3 coupang_crawler.py --home 10 --live --signer frida       # same, via the in-app signer
 python3 coupang_crawler.py --categories --live                   # GET /v3/categories/all
 python3 coupang_crawler.py --reviews --product-id 9724755552 --live  # bestReview + rating summary
 python3 coupang_crawler.py --brand "나이키" --pages 3 --live      # brand-shop product list
@@ -83,7 +88,7 @@ Signing backends (`--signer`, or `CP_SIGNER`):
 |---|---|---|
 | `oracle` (default) | adb broadcast + logcat probe app | device/emulator + probe app |
 | `frida` | `frida_signer/frida_sign.py` (in-process RPC) | frida-server + the app |
-| `offline` | `enc_oracle` Unicorn oracles + issued token, wired through `XcpsBuilder` | `CP_SO_PATH=libcdssdk.so`, `unicorn`, `CP_TOKEN_FILE` |
+| `offline` | `enc_oracle` Unicorn oracles + issued token, wired through `XcpsBuilder` | `CP_SO_PATH=libcdssdk.so`, `unicorn`, `CP_TOKEN_FILE` — **verified 200 on `home/main` (device-free)** |
 | `none` | no token; `--live --signer none` sends unsigned requests (X-Signature only) | nothing |
 
 > **Live verification — two passes, both 2026-12-03:**
@@ -92,7 +97,8 @@ Signing backends (`--signer`, or `CP_SIGNER`):
 >    across 3 pages, 241 unique category ids); `home/main` → **403 RET9999**. Evidence:
 >    `data/live_2026-12-03/`.
 > 2. **`+ x-cp-s`** (app's own token through the attach bridge): `home/main` → **200
->    RET0000**; 10 pages → 37 de-duplicated product cards (`data/home_feed.jsonl`). PDP (2333),
+>    RET0000**; 10 pages → 39 de-duplicated product cards (`data/home_feed.jsonl`), minted
+>    host-side with `--signer offline`. PDP (2333),
 >    `search-home` and `viewer/search` stay **403** with the same token.
 > `bestReview` is a *global* review feed (productId not honored; PII-adjacent fields, not
 > collected). Admission is therefore **per route × credential tier**, not global.

@@ -41,6 +41,17 @@ Java.perform(function () {
 });
 
 rpc.exports = {
+  dss: function (canonical, partial, ts) {
+    var out = { code: -1, err: 'not run' };
+    Java.perform(function () {
+      try {
+        var D = Java.use('com.coupang.mobile.device.security.sdk.DeviceSecuritySdk');
+        var r = D.s(canonical, partial, parseInt(ts, 10), true, "1.1.0");
+        out = { s: '' + r };
+      } catch (e) { out = { code: -1, err: '' + e }; }
+    });
+    return out;
+  },
   captured: function () {
     return { app: capturedApp, xcps: capturedXcps, n: wireHeaderCount };
   },

@@ -58,11 +58,29 @@ A/B 输入、seam、CRC 全是纯 Python，唯一的 native 环节 `enc` 已用 
 所以令牌可以**完全在主机上铸**：
 
 ```bash
-export CP_SO_PATH=/path/to/libcdssdk.so        # 从 APK split 里取（arm64-v8a）
-# c4/c7/s6 是服务端一次性下发的设备凭据，从任一已签发令牌回放：
+# 1) 取 libcdssdk.so（APK 的 arm64 split 里）
+adb shell pm path com.coupang.mobile          # base.apk + split_config.arm64_v8a.apk
+adb pull /data/app/.../split_config.arm64_v8a.apk /tmp/split.apk
+unzip -j /tmp/split.apk 'lib/arm64-v8a/libcdssdk.so' -d /tmp/cds/
+export CP_SO_PATH=/tmp/cds/libcdssdk.so
+
+# 2) c4/c7/s6 是服务端一次性下发的设备凭据，从任一已签发令牌回放
 export CP_TOKEN_FILE=../fixtures/xcps_live_token.txt
+
+# 3) 主机侧铸签 + 采集（不碰 adb / frida）
 cd crawler && python3 coupang_crawler.py --home 10 --live --signer offline
 ```
+
+首次仍需要一次 `coupang-app` 描述符（含 PCID）；抓到后缓存在
+`crawler/.cache/device_descriptor.json`，之后可以整机不接：
+
+```bash
+python3 frida_signer/sign_client.py --captured     # 只跑这一次，把描述符写进缓存
+```
+
+> 若 `.so` 版本与设备上的 app 不一致（`enc` 的常量表/调度会变），oracle 自测会失败：
+> 先跑 `python3 frida_signer/enc_oracle/enc_full.py "$CP_SO_PATH" \
+> frida_signer/enc_oracle/snapenc.json A`，必须 `3/3 exact` 再继续。
 
 **实测（2026-12-03）**：
 
@@ -81,6 +99,25 @@ gitignore）。之后整条链路 100% 离线：`X-Signature` 纯函数 + `s1` �
 > （`encodedQuery()` 拼回 path、`getAlgorithmVersion()` 改 `1.1.0`）后，app 的
 > `pages/32/home/main` 也从恒定 403 变 200 —— 与 `xcps.py` 的 canonical 规则
 > （path 含 query、`s2 = 1.1.0`）完全一致。
+
+### 2.6 离线 s1 的边界（诚实版）
+
+本轮把"能不能离线铸签"与"s1 是否逐字节等于真机"分开验证了：
+
+| 断言 | 证据 | 结论 |
+|---|---|---|
+| `enc` 变换（A/B 两个变体）可离线复现 | `enc_full.py` 对捕获向量 **3/3（A）/ 3/3（B）** byte-exact | ✅ |
+| `M = enc(A) ‖ seam ‖ enc(B)`，`s1 = SHA256(M)` | 在 native SHA-256 核心（`libcdssdk.so+0x165e78`, len=70）hook 抓 M，逐个签名 `SHA256(M) == s1` | ✅ |
+| seam[2:6] = `crc32_le(encA‖encB)` | 10/10 live | ✅ |
+| seam[0:2] 规则 | 10/10 拟合为 `encB[2]^0x02`、`encB[3]^0x37`（旧文档的 `[encB[2], encB[3]^0x07]` 在这条路径 0/10） | ✅（已补 `build_seam_v2`） |
+| 由 `(canonical, c3, partial)` **推导** A/B 输入 → 得到真机 s1 | 复现不稳定（B 偶中、A 常不中）：native 会自行重算/接管部分状态（如 `c8`、canonical 段） | ⚠️ 未完成 |
+
+**但这不影响打通**：网关并不把 `s1` 与请求绑定（§2 的 C/D 实验：用别条 path 签出的令牌照样 200），
+所以"结构/字段/canonical 正确 + 服务器下发的 c4/c7/s6 + 新鲜 c3/c9"就足以出签。
+`--signer offline` 走的就是这条：`XcpsBuilder` 用 `enc` oracle 现算一个自洽的 s1，实测 200。
+
+> 换句话说：**算法结构已完全还原，s1 的输入推导仍有一小段 native 内部状态没吃透**；
+> 对"取数"没有影响，对"发表级逐字节证明"还差最后一步。
 
 ---
 
@@ -181,8 +218,9 @@ deliveryBadgeV2 / deliverySpeedTag, actionMoveSdpDetail(coupang://product?pId=�
 
 匿名会话的首页信息流偏稀疏：骨架页 + 部分屏有 1 个商品轮播。实测 `--home 10`：
 第 2/5/6 页各有 15/15/8 张卡，其余页只有 banner 与曝光日志；跨页去重后
-**37 张卡 / 37 unique**，`starRating` 37/37、`discountRate` 23/37、投放角标 25/37、
-深链 37/37。登录/有画像的会话会下发更多轮播。
+**39 张卡 / 39 unique**（`--signer offline` 铸签），`starRating` 39/39、
+`discountRate` 24/39、投放角标 27/39、深链 39/39；`X-COUPANG-ACCEPT-LANGUAGE: ko-KR`
+时标题为韩文。登录/有画像的会话会下发更多轮播。
 
 ---
 

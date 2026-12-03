@@ -158,3 +158,46 @@ PDP / search-home 带同一令牌仍 403。**
 脚本被销毁自动重连）、`fetch_agent.js`（原生 signer RPC + 在 app 内发 GET）、
 `coupang_crawler.py --home N --signer frida`、`selftest_home.py`（离线解析自测）。
 详见 `docs/HOME-MAIN.md`，准入矩阵见 `docs/API-INVENTORY.md`。
+
+## 追加 2（同日）：s1 链路 → **完全离线铸签**，端到端 200
+
+`x-cp-s` 的还原不止"结构清楚"，已经是**可离线出签**的水平（本轮复验并接进 CLI）：
+
+```
+X-Signature = SHA256(X-Timestamp + PCID 末位数字个字符)          # 纯 Python
+x-cp-s      = base64( c1..c9 & s1..s6 )                          # XcpsBuilder（纯 Python）
+   s1       = SHA256( enc(A) ‖ seam ‖ enc(B) )                   # 纯 Python + Unicorn 仿真
+   enc      = libcdssdk.so 的 in-place 变换                      # enc_full.EncOracle（设备无关）
+   c4/c7/s6 = 服务端一次性下发的设备凭据                          # 从已签发令牌回放
+```
+
+实测：
+
+| 检查 | 结果 |
+|---|---|
+| `enc_full.py libcdssdk.so snapenc.json A` | **3/3 byte-exact**（0.4 s/批） |
+| 离线铸签 → `GET pages/32/home/main` | **200 `RET0000`**，138 KB |
+| `sys.modules['frida']=None` + 拦截全部 `adb` 调用后重跑 | **仍 200**（签名路径不碰设备） |
+| `--home 10 --live --signer offline` | 11 次请求，`gateway403=0`，39 unique 商品 |
+| `X-Signature` 复算 vs 真机抓包 | `sha256(ts+PCID[-1:])` 与抓到的 `ac69f3ff…` **逐字节一致** |
+
+也就是说：**每次请求现铸的 `x-cp-s` 已不需要设备**。剩下唯一的一次性输入是
+`coupang-app` 描述符与 `c4/c7/s6`（抓一次/发一次后缓存）。
+
+### 追加 3：seam 规则修正 + s1 输入推导的边界（2026-12-03）
+
+在 `DeviceSecuritySdk.s(...)` 上做受控签名，并在 native SHA-256 核心（`+0x165e78`, len=70）
+hook 抓 70 字节 M，得到：
+
+| 项 | 实测 | 备注 |
+|---|---|---|
+| `SHA256(M) == s1` | 每次成立 | M 布局 `encA‖seam‖encB` 不变 |
+| `seam[2:6]` | `crc32_le(encA‖encB)`，10/10 | 不变 |
+| `seam[0]` | `encB[2] ^ 0x02`，10/10（`-2` 仅 7/10，已排除） | 旧文档 `encB[2]` 在这条路径不成立 |
+| `seam[1]` | `encB[3] ^ 0x37`，10/10（旧 `^0x07` 为 0/10） | 同上 |
+
+已在 `s1_assemble.build_seam_v2()` 落地（旧 `build_seam()` 保留给 38 条 signData 向量）。
+
+**仍未闭合**：从 `(canonical, c3, partial)` 推导 A/B 输入并得到真机 s1 —— 复现不稳定，
+说明 native 侧还有内部状态（如 `c8` 的重算、canonical 段的取值）没吃透。
+网关不校验 s1 与请求的绑定（见 `docs/HOME-MAIN.md` §2 C/D），因此离线铸签照常 200。

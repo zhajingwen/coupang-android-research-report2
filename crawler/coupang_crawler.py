@@ -5,7 +5,7 @@ Coupang product/deals collector — proof of concept.
 Routes implemented (route x device-trust admission matrix: docs/API-INVENTORY.md):
 
     brand-shop   GET /modular/v1/pages/11/products/brand-shop   [anonymous, 200]
-    home feed    GET /modular/v1/pages/32/home/main             [anonymous, 403 in practice]
+    home feed    GET /modular/v1/pages/32/home/main             [403 w/ X-Signature only; 200 w/ x-cp-s]
     categories   GET /v3/categories/all                         [anonymous, 200]
     reviews      GET /v3/review/bestReview                      [anonymous, 200]
                  GET /v3/review/rating-total-summary            [anonymous, 200]
@@ -176,7 +176,7 @@ def _walk_feed_products(obj: Any, out: list[tuple[dict, str]], section: str = ""
         vm = obj.get("variableMap")
         if isinstance(vm, dict) and (vm.get("productId") or vm.get("productTitle")):
             out.append((vm, str(sec)))
-        for k, v in obj.items():
+        for v in obj.values():
             _walk_feed_products(v, out, sec, depth + 1)
     elif isinstance(obj, list):
         for it in obj:
@@ -279,7 +279,10 @@ def extract_categories(payload: Any) -> list[dict]:
                          if isinstance(node.get(k), str) and node[k].strip()), None)
             next_parent = parent
             if cid is not None and name is not None:
-                key = (str(cid), str(parent))
+                # de-duplicate by categoryId: the same category can appear under
+                # several parents in the tree, but the assignment wants a flat
+                # list of unique categories (keep the first path we reach it by).
+                key = str(cid)
                 if key not in seen:
                     seen.add(key)
                     out.append({"categoryId": cid, "name": name,
@@ -443,14 +446,25 @@ def collect_brand_offline(src: str, brand: str, category: Optional[str]) -> list
 
 def collect_brand_live(client, brand: str, pages: int, category: Optional[str]) -> list[dict]:
     rows: list[dict] = []
+    seen: set = set()
     next_key = ""
     for page in range(1, pages + 1):
         payload = client.brand_shop(brand, next_key=next_key, page=page)
         if payload is None:  # dry-run
             return rows
         page_rows, next_key = parse_page(payload, brand, category)
-        rows.extend(page_rows)
-        print(f"[live] brand page {page}: {len(page_rows)} cards  nextPageKey={next_key!r}")
+        # the same product can repeat across pages (ads/sponsored slots) -> dedupe
+        fresh = []
+        for r in page_rows:
+            pid = r.get("productId")
+            if pid and pid in seen:
+                continue
+            if pid:
+                seen.add(pid)
+            fresh.append(r)
+        rows.extend(fresh)
+        print(f"[live] brand page {page}: {len(fresh)} cards "
+              f"({len(page_rows) - len(fresh)} dup)  nextPageKey={next_key!r}")
         if not next_key:
             break
     return rows
@@ -458,7 +472,6 @@ def collect_brand_live(client, brand: str, pages: int, category: Optional[str]) 
 
 def collect_home_live(client, pages: int, brand: Optional[str],
                       category: Optional[str]) -> list[dict]:
-    from cmapi import find_key
     rows: list[dict] = []
     seen: set = set()
     next_key = ""
@@ -541,6 +554,7 @@ def main() -> int:
     ap.add_argument("--out", default=DEFAULT_OUT)
     args = ap.parse_args()
 
+    client = None
     try:
         if args.sid:
             client = make_client(args)
@@ -549,7 +563,6 @@ def main() -> int:
             else:
                 client.bootstrap_sid()
             client.print_stats()
-            client.close()
             return 0
 
         if args.categories:
@@ -560,7 +573,6 @@ def main() -> int:
                 write_jsonl(rows, out)
                 print(f"[out] {len(rows)} category nodes -> {out}")
             client.print_stats()
-            client.close()
             return 0
 
         if args.home:
@@ -572,21 +584,19 @@ def main() -> int:
                 write_jsonl(rows, out)
                 print_products_report(rows, out)
             client.print_stats()
-            client.close()
             return 0
 
         if args.reviews:
             if not args.product_id:
                 ap.error("--reviews needs --product-id")
             client = make_client(args)
-            reviews, _summary = collect_reviews_live(
+            reviews, _ = collect_reviews_live(
                 client, args.product_id, args.item_id, args.vendor_item_id)
             if reviews:
                 out = os.path.join(os.path.dirname(args.out), "reviews.jsonl")
                 write_jsonl(reviews, out)
                 print(f"[out] {len(reviews)} reviews -> {out}")
             client.print_stats()
-            client.close()
             return 0
 
         # default: brand-shop (offline fixture unless --live/--dry-run)
@@ -598,7 +608,6 @@ def main() -> int:
                 write_jsonl(rows, args.out)
                 print_products_report(rows, args.out)
             client.print_stats()
-            client.close()
             return 0
 
         src = args.src or DEFAULT_FIXTURE
@@ -612,6 +621,10 @@ def main() -> int:
     except Exception as e:
         print(f"\n[fatal] {type(e).__name__}: {e}", file=sys.stderr)
         return 1
+    finally:
+        # always release signing backends (frida/offline attach, adb) even on error
+        if client is not None:
+            client.close()
 
 
 if __name__ == "__main__":

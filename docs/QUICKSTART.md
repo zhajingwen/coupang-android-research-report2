@@ -203,7 +203,7 @@ python3 coupang_crawler.py \
 python3 coupang_crawler.py --categories --live --signer none --max-retries 1
 ```
 
-实际：`478` 个启发式节点、`241` 个唯一 `categoryId`（4 个根）。
+实际：启发式遍历到 `478` 个含类目的节点，按 `categoryId` 去重后**输出 `241` 个唯一类目**（4 个根）。
 **产物**：`data/categories.jsonl`，字段 `{categoryId,name,parentId,depth}`；
 完整原始树在 `data/raw/categories.json`。
 
@@ -250,7 +250,7 @@ python3 coupang_crawler.py --home 1 --live --signer none --max-retries 1
 | 文件 | 内容 | 本次实测 |
 |---|---|---|
 | `data/products.jsonl` | 商品（9 字段 + 附加） | 60 条（live）/ 20 条（offline） |
-| `data/categories.jsonl` | 类目节点 | 478 条（241 唯一 ID） |
+| `data/categories.jsonl` | 类目节点 | 241 条（按 categoryId 去重） |
 | `data/reviews.jsonl` | 评价（本地，PII） | 10 条/次（全局流） |
 | `data/raw/intro.json` | intro 原始响应（sid、路由目录） | 1 份 |
 | `data/raw/categories.json` | 类目原始树 | 1 份 |
@@ -403,11 +403,21 @@ coupang_crawler.py   CLI / 解析 / 输出（products, categories, reviews）
 
 ## 首页信息流（home/main，2026-12-03 打通）
 
+**A. 纯主机（推荐，不接设备出签）**
+
+```bash
+export CP_SO_PATH=/path/to/libcdssdk.so        # APK 的 arm64 split 里
+export CP_TOKEN_FILE=../fixtures/xcps_live_token.txt   # c4/c7/s6 回放
+cd crawler && python3 coupang_crawler.py --home 10 --live --signer offline
+```
+
+**B. 设备桥（第一次抓 `coupang-app` 描述符，或做对照）**
+
 ```bash
 export CP_SERIAL=emulator-5554
-export CP_APP_HEADER="$(python3 crawler/frida_signer/sign_client.py --captured | python3 -c 'import sys,json;print(json.load(sys.stdin)["app"])')"
+python3 crawler/frida_signer/sign_client.py --captured   # 写 crawler/.cache/device_descriptor.json
 cd crawler && python3 coupang_crawler.py --home 10 --live --signer frida
-# -> data/home_feed.jsonl（43 张卡 / 37 unique），data/raw/home_p*.json
+# -> data/home_feed.jsonl（39 unique 商品），data/raw/home_p*.json
 ```
 
 门槛是 `x-cp-s`：只发 `X-Signature` 仍 403。细节与 A/B 证据见

@@ -88,8 +88,8 @@ entity.type == "LINK_GROUP"     -> links[]                      (quick grid 2xN)
 entity.type == "DUMMY"          -> asyncUrlKey                  (async widget data)
 entity.type == "ON_SCREEN_GHOST_LOG"                            (exposure only, no content)
 ```
-Captured 2026-12-03: 10 pages → 37 de-duplicated products (pages 2/5/6 carry the
-carousels; the rest are banners + exposure logs), sections
+Captured 2026-12-03 (host-side signing, `--signer offline`): 10 pages → 39 de-duplicated
+products (pages 2/5/6 carry the carousels; the rest are banners + exposure logs), sections
 `personalized_ads / related_ads / keep_shopping_ads / personalized_2_ads`,
-`starRating` 37/37, `discountRate` 23/37, delivery badges 25/37, deep link 37/37.
+`starRating` 39/39, `discountRate` 24/39, delivery badges 27/39, deep link 39/39.
 **No price** on home cards (price is template/PDP-side) — unlike brand-shop `displayItem`.
