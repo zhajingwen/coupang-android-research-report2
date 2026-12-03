@@ -199,11 +199,48 @@ def build_path(path: str, params: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# diagnosis: is a 403 *our* request, or the gateway shedding load?
+# --------------------------------------------------------------------------- #
+_BASELINE = ("/v3/intro",
+             "/modular/v1/pages/11/products/brand-shop?brandName=%EB%82%98%EC%9D%B4%ED%82%A4")
+
+
+def diagnose(signer: "OfflineSigner", verbose: bool = True) -> str:
+    """Probe two always-open routes to classify a feed-route 403.
+
+    The app itself shows `일시적으로 사용자가 증가하여 서비스 접속이 원활하지 않습니다`
+    ("temporary surge in users") when the gateway sheds load on the feed routes — the
+    same `403 RET9999` our client gets, on the same device and IP. So: if the baseline
+    routes answer 200 while `home/main` 403s, the block is server-side and retrying
+    hard only deepens it.
+    """
+    codes = {}
+    for q in _BASELINE:
+        try:
+            r = http_get(q, signer.headers("GET", q, view="/home"))
+            codes[q.split("?")[0]] = r.status_code
+        except Exception as e:  # noqa: BLE001
+            codes[q.split("?")[0]] = f"err:{type(e).__name__}"
+    base_ok = all(v == 200 for v in codes.values())
+    if verbose:
+        detail = ", ".join(f"{k}={v}" for k, v in codes.items())
+        if base_ok:
+            print(f"[diagnose] baseline OK ({detail}) -> the gateway is shedding load on "
+                  f"the feed routes (the app shows the same '일시적으로…' screen). "
+                  f"Wait a few minutes; retrying hard makes it worse.")
+        else:
+            print(f"[diagnose] baseline failing too ({detail}) -> IP/edge block: "
+                  f"rotate egress (--proxy) or change network.")
+    return "load-shed" if base_ok else "ip-block"
+
+
+# --------------------------------------------------------------------------- #
 # collection
 # --------------------------------------------------------------------------- #
 def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
             out_path: str, verbose: bool = True, pool=None,
-            delay: float = 3.0, retries: int = 4, backoff: float = 8.0) -> list[dict]:
+            delay: float = 3.0, retries: int = 4, backoff: float = 8.0,
+            keep_trying: bool = False) -> list[dict]:
     """`pool` (proxies.ProxyPool) rotates the KR egress IP — needed when the gateway
     starts returning 403 `RET9999` for a warmed-up IP (it does, at ~150 requests)."""
     from coupang_crawler import parse_home, write_jsonl, print_products_report
@@ -251,6 +288,13 @@ def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
             dt = (time.time() - t0) * 1000
             if r.status_code == 200 or attempt > retries:
                 break
+            if attempt == 1:
+                verdict = diagnose(signer, verbose)
+                if verdict == "load-shed" and not keep_trying:
+                    if verbose:
+                        print("[403] stop: server-side load-shedding, not a signing/param "
+                              "problem. Re-run later (or pass --keep-retrying).")
+                    return rows
             if verbose:
                 print(f"[403] page {page} attempt {attempt} denied — backing off "
                       f"{backoff * attempt:.1f}s")
@@ -363,6 +407,8 @@ def main() -> int:
     ap.add_argument("--no-raw", action="store_true")
     ap.add_argument("--delay", type=float, default=3.0,
                     help="seconds between pages (the route rate-limits)")
+    ap.add_argument("--keep-retrying", action="store_true",
+                    help="keep retrying even if the gateway is only shedding load")
     ap.add_argument("--retries", type=int, default=4,
                     help="retries for a rate-limited (403) page")
     ap.add_argument("--proxy", action="store_true",
@@ -394,7 +440,8 @@ def main() -> int:
             raise SystemExit("--proxy: crawler/proxies.txt is empty/missing")
         print(f"[proxy] rotating {len(pool)} KR egress endpoints")
     rows = collect(signer, a.pages, None if a.no_raw else a.raw_dir, a.out,
-                   pool=pool, delay=a.delay, retries=a.retries)
+                   pool=pool, delay=a.delay, retries=a.retries,
+                   keep_trying=a.keep_retrying)
     return 0 if rows else 1
 
 

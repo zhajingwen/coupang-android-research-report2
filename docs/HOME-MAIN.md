@@ -204,6 +204,35 @@ python3 -I selftest_home.py     # fixtures: 骨架页 + 信息流页 -> PASS
 
 ---
 
+## 3.9 服务端“降级”与限流（2026-12-03 16:40 起实测）
+
+16:40 之后，本机对 `home/main` 与 `recommendation/feeds` 一律 **403 `RET9999`**，
+而 `/v3/intro`、`/v3/categories/all`、brand-shop 仍 **200**。排查结论：
+
+| 现象 | 说明 |
+|---|---|
+| **app 自己也 403** 且界面弹出 `일시적으로 사용자가 증가하여 서비스 접속이 원활하지 않습니다`（“用户激增，暂时无法访问”） | 同机、同 IP、同证书、同令牌 —— 与我们的请求无关 |
+| 换 KR 代理 IP（211.36.152.137 等）仍 403 | 不是纯 IP 封禁 |
+| 用 app 现签令牌、app 内 OkHttp 发同一请求 | 仍然 403 |
+| 只发 app 式分页参数（`curPage`+`lastViewTypes`+`cartSessionId`） | 偶尔 **200**，随后又被限 |
+
+**判读**：这是网关对 feed 路由的**降级/限流**（与请求量正相关，我们的高频回放把它压下去了），
+不是签名、参数或 TLS 指纹问题。`home_offline.py` 现在遇到 403 会先探两条基线路由：
+
+```
+[diagnose] baseline OK (/v3/intro=200, /brand-shop=200) -> the gateway is shedding load
+           on the feed routes … Wait a few minutes; retrying hard makes it worse.
+[403] stop: server-side load-shedding, not a signing/param problem.
+```
+
+想强试：`--keep-retrying`；想换出口：`--proxy`（`crawler/proxies.txt` 的 KR 池）。
+**正确的做法是降温**：停一段时间再跑，或换一台设备凭证（`coupang-app` 描述符 + c4/c7/s6）。
+
+顺带记一条：**裸 `?apiCall=true` 现在会被拒**（app 冷启动那条也是 403），app 实际用的是
+`?curPage=N&cartSessionId=…&apiCall=true&lastViewTypes=…`，`home_offline.py` 已按此形状发送。
+
+---
+
 ## 4. 请求 / 响应
 
 ```http
