@@ -136,6 +136,23 @@ python3 crawler/frida_signer/sign_client.py --captured
 export CP_APP_HEADER='COUPANG|Android|14|9.5.1||<fcm>|<uuid>|Y|<model>|<uuid-hex>|<cart>|<dpi>|<PCID>|...'
 ```
 
+#### `libcdssdk.so` 在哪（`/path/to/libcdssdk.so` 只是占位符）
+
+`libcdssdk.so` 是 app 里那个 ARM64 原生 SDK（`enc` 变换与 `s1` 就在里面）。取法：
+
+```bash
+adb shell pm path com.coupang.mobile        # 记下 split_config.arm64_v8a.apk
+adb pull <split> /tmp/split.apk
+unzip -j /tmp/split.apk 'lib/arm64-v8a/libcdssdk.so' -d crawler/lib/
+shasum -a 256 crawler/lib/libcdssdk.so      # 2f11e56fd8ff262ffa2fc06e282730ce19561bc79b8a3115d0804510dcf1628f
+```
+
+`home_offline.py` 的解析顺序：`--so` → `$CP_SO_PATH` → `crawler/lib/` → `fixtures/` →
+`crawler/.cache/`；都找不到就打印上面这段取法。**同一 build 才安全**：`.so` 换了，
+`enc` 的常量表/调度可能变，先跑
+`python3 frida_signer/enc_oracle/enc_full.py crawler/lib/libcdssdk.so \
+frida_signer/enc_oracle/snapenc.json A`，必须 `3/3 exact`。
+
 ### 3.1b 只用 Python：`home_offline.py`（不碰设备）
 
 ```bash

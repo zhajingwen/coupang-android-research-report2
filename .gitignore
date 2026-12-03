@@ -9,3 +9,6 @@ data/raw/
 
 # device descriptor cache (contains live device identifiers)
 .cache/
+
+# native SDK pulled from the APK's arm64 split (proprietary, ~3.9 MB)
+crawler/lib/

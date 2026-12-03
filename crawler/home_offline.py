@@ -202,7 +202,8 @@ def build_path(path: str, params: dict) -> str:
 # collection
 # --------------------------------------------------------------------------- #
 def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
-            out_path: str, verbose: bool = True, pool=None) -> list[dict]:
+            out_path: str, verbose: bool = True, pool=None,
+            delay: float = 3.0, retries: int = 4, backoff: float = 8.0) -> list[dict]:
     """`pool` (proxies.ProxyPool) rotates the KR egress IP — needed when the gateway
     starts returning 403 `RET9999` for a warmed-up IP (it does, at ~150 requests)."""
     from coupang_crawler import parse_home, write_jsonl, print_products_report
@@ -221,10 +222,15 @@ def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
     rows: list[dict] = []
     seen: set = set()
     next_key = ""
+    last_view_types = "U_WIDGET,NONE,QUICK_GRID_CATEGORY,LIST_BANNER"
     stats = {"ok": 0, "denied": 0, "other": 0}
 
     for page in range(1, pages + 1):
-        params = {"apiCall": "true"}
+        # The gateway now rejects the bare `?apiCall=true` shape with 403 RET9999;
+        # it wants the app's paged request: curPage + cartSessionId + apiCall +
+        # lastViewTypes (the previous page's entity viewTypes, comma joined).
+        params = {"curPage": page, "apiCall": "true",
+                  "lastViewTypes": last_view_types}
         if sid:
             params["cartSessionId"] = sid
         if next_key:
@@ -232,10 +238,23 @@ def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
         pq = build_path(HOME_PATH, params)
         hdrs = signer.headers("GET", pq)
 
-        t0 = time.time()
-        proxy = pool.next() if pool else None
-        r = http_get(pq, hdrs, proxies=pool.as_dict(proxy) if pool else None)
-        dt = (time.time() - t0) * 1000
+        # The gateway rate-limits this route (403 RET9999 that clears after a pause),
+        # so pace the pages and retry a denied page with fresh ts/sid/proxy.
+        attempt = 0
+        while True:
+            attempt += 1
+            pq = build_path(HOME_PATH, params)
+            hdrs = signer.headers("GET", pq)
+            proxy = pool.next() if pool else None
+            t0 = time.time()
+            r = http_get(pq, hdrs, proxies=pool.as_dict(proxy) if proxy else None)
+            dt = (time.time() - t0) * 1000
+            if r.status_code == 200 or attempt > retries:
+                break
+            if verbose:
+                print(f"[403] page {page} attempt {attempt} denied — backing off "
+                      f"{backoff * attempt:.1f}s")
+            time.sleep(backoff * attempt)
         tok = hdrs["x-cp-s"]
         if verbose:
             print(f"[req] page {page}: x-cp-s {len(tok)}B  {dt:.0f} ms  -> {r.status_code}")
@@ -260,6 +279,14 @@ def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
             with open(os.path.join(raw_dir, f"{name}.json"), "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False)
 
+        vt = []
+        for ent in (payload.get("rData") or {}).get("entityList") or []:
+            v = (ent.get("entity") or {}).get("viewType") or ent.get("viewType")
+            if isinstance(v, str) and v not in vt:
+                vt.append(v)
+        if vt:
+            last_view_types = ",".join(vt)
+
         page_rows, next_key, census = parse_home(payload, None, None)
         fresh = []
         for row in page_rows:
@@ -277,6 +304,8 @@ def collect(signer: OfflineSigner, pages: int, raw_dir: Optional[str],
                   f"nextPageKey={str(next_key)[:18]!r}")
         if not next_key:
             break
+        if delay:
+            time.sleep(delay)
 
     if verbose:
         print(f"[stats] ok={stats['ok']} denied={stats['denied']} other={stats['other']} "
@@ -332,6 +361,10 @@ def main() -> int:
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--raw-dir", default=DEFAULT_RAW)
     ap.add_argument("--no-raw", action="store_true")
+    ap.add_argument("--delay", type=float, default=3.0,
+                    help="seconds between pages (the route rate-limits)")
+    ap.add_argument("--retries", type=int, default=4,
+                    help="retries for a rate-limited (403) page")
     ap.add_argument("--proxy", action="store_true",
                     help="rotate the KR egress pool from crawler/proxies.txt")
     ap.add_argument("--verify", action="store_true",
@@ -360,7 +393,8 @@ def main() -> int:
         if not pool:
             raise SystemExit("--proxy: crawler/proxies.txt is empty/missing")
         print(f"[proxy] rotating {len(pool)} KR egress endpoints")
-    rows = collect(signer, a.pages, None if a.no_raw else a.raw_dir, a.out, pool=pool)
+    rows = collect(signer, a.pages, None if a.no_raw else a.raw_dir, a.out,
+                   pool=pool, delay=a.delay, retries=a.retries)
     return 0 if rows else 1
 
 
