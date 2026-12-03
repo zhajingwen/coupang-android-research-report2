@@ -176,6 +176,13 @@ def _walk_feed_products(obj: Any, out: list[tuple[dict, str]], section: str = ""
         vm = obj.get("variableMap")
         if isinstance(vm, dict) and (vm.get("productId") or vm.get("productTitle")):
             out.append((vm, str(sec)))
+        # RDS/UWIDGET pages carry products as click-action payloads instead:
+        #   widget.event.onClickProductUnit<vid>.action.data.data
+        #   {productId, vendorItemId, productName, salePrice:"18,900원", image:{url}, trAid}
+        elif isinstance(obj.get("productId"), (str, int)) and (
+                obj.get("productName") or obj.get("productTitle")):
+            tag = obj.get("trAid") or obj.get("searchId") or sec
+            out.append((obj, str(tag)))
         for v in obj.values():
             _walk_feed_products(v, out, sec, depth + 1)
     elif isinstance(obj, list):
@@ -194,29 +201,48 @@ def _pct_str(raw: Any) -> Optional[float]:
     return None
 
 
+def _money_str(raw: Any) -> Optional[int]:
+    """'18,900원' / '18,900' / 18900 -> 18900."""
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, str):
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if digits:
+            return int(digits)
+    if isinstance(raw, dict):                      # {"value": 18900, ...}
+        for k in ("value", "amount", "price"):
+            if k in raw:
+                return _money_str(raw[k])
+    return None
+
+
 def normalize_feed_card(vm: dict, brand: Optional[str], category: Optional[str],
                         section: str = "") -> dict:
-    """Map one home-feed `variableMap` card into the same 9-field schema."""
+    """Map one home feed card (variableMap or click-action payload) into the schema."""
+    img = vm.get("mainImage") or vm.get("image")
+    if isinstance(img, dict):
+        img = img.get("url")
     return {
         "productId":   vm.get("productId"),
-        "name":        vm.get("productTitle"),
+        "name":        vm.get("productTitle") or vm.get("productName"),
         "options":     None,                       # feed cards carry no option string
         "brand":       brand,
         "category":    category,
         "seller":      None,                        # PDP-only (endpoint 2333)
-        "listPrice":   _money(vm.get("originalPrice")),
-        "salePrice":   _money(vm.get("salesPrice")),
+        "listPrice":   _money(vm.get("originalPrice")) or _money_str(vm.get("originalPrice")),
+        "salePrice":   _money(vm.get("salesPrice")) or _money_str(vm.get("salePrice")),
         "discountPct": _pct_str(vm.get("discountRate")),
         # --- extras ---
         "itemId":       vm.get("itemId"),
         "vendorItemId": vm.get("vendorItemId"),
         "ratingAverage": vm.get("starRating"),
         "ratingCount":   vm.get("starRatingCount"),
-        "thumbnail":     vm.get("mainImage"),
+        "thumbnail":     img,
         "badges": [b for b in (vm.get("deliverySpeedTag"), vm.get("deliveryBadgeV2")) if b],
         "deepLink": vm.get("actionMoveSdpDetail"),
         "section": section or None,
-        "source": "home_feed",
+        # `variableMap` carousels vs RDS widget click-payloads (the latter carry a price)
+        "source": "home_widget" if vm.get("productName") else "home_feed",
     }
 
 

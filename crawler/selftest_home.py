@@ -26,6 +26,7 @@ from coupang_crawler import parse_home  # noqa: E402
 FIXTURES = os.path.join(HERE, "..", "fixtures")
 SKELETON = os.path.join(FIXTURES, "home_main_skeleton.json")
 FEED = os.path.join(FIXTURES, "home_feed_page2.json")
+WIDGET = os.path.join(FIXTURES, "home_widget_page8.json")
 
 
 def load(path: str) -> dict:
@@ -81,6 +82,15 @@ def main() -> int:
         if missing:
             fails.append(f"schema gaps {missing}")
             break
+
+    # RDS widget page: products arrive as click-action payloads and DO carry a price
+    wrows, _nxt, _c = parse_home(load(WIDGET), None, None)
+    priced = sum(1 for r in wrows if r.get("salePrice"))
+    print(f"widget p8: {len(wrows)} products  salePrice {priced}/{len(wrows)}")
+    if len(wrows) < 15:
+        fails.append(f"widget page should yield >=15 products, got {len(wrows)}")
+    if not priced:
+        fails.append("widget page products should carry salePrice")
 
     if rows:
         print("sample   : " + json.dumps(rows[0], ensure_ascii=False)[:220] + " ...")

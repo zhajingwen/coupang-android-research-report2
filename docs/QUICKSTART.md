@@ -403,10 +403,16 @@ coupang_crawler.py   CLI / 解析 / 输出（products, categories, reviews）
 
 ## 首页信息流（home/main，2026-12-03 打通）
 
-**A. 纯主机（推荐，不接设备出签）**
+**A. 纯主机（推荐，不接设备出签）—— 一条命令**
 
 ```bash
 export CP_SO_PATH=/path/to/libcdssdk.so        # APK 的 arm64 split 里
+cd crawler && python3 home_offline.py --verify --pages 10
+```
+
+等价的老入口（同一套 transport，走 `--signer offline`）：
+
+```bash
 export CP_TOKEN_FILE=../fixtures/xcps_live_token.txt   # c4/c7/s6 回放
 cd crawler && python3 coupang_crawler.py --home 10 --live --signer offline
 ```
@@ -417,7 +423,7 @@ cd crawler && python3 coupang_crawler.py --home 10 --live --signer offline
 export CP_SERIAL=emulator-5554
 python3 crawler/frida_signer/sign_client.py --captured   # 写 crawler/.cache/device_descriptor.json
 cd crawler && python3 coupang_crawler.py --home 10 --live --signer frida
-# -> data/home_feed.jsonl（39 unique 商品），data/raw/home_p*.json
+# -> data/home_feed.jsonl（92 unique 商品，44 张带价格），data/raw/home_offline_p*.json
 ```
 
 门槛是 `x-cp-s`：只发 `X-Signature` 仍 403。细节与 A/B 证据见

@@ -68,7 +68,8 @@ with jitter, empty-shell refresh, per-run stats, raw-response capture):
 ```bash
 cd crawler
 python3 coupang_crawler.py --sid --live                          # GET /v3/intro -> guest sid
-python3 coupang_crawler.py --home 10 --live --signer offline     # home/main -> 200, host-side signing
+python3 home_offline.py --verify --pages 10                      # ★ home/main -> 200, pure host-side
+python3 coupang_crawler.py --home 10 --live --signer offline     # same via the shared transport
 python3 coupang_crawler.py --home 10 --live --signer frida       # same, via the in-app signer
 python3 coupang_crawler.py --categories --live                   # GET /v3/categories/all
 python3 coupang_crawler.py --reviews --product-id 9724755552 --live  # bestReview + rating summary
@@ -97,8 +98,8 @@ Signing backends (`--signer`, or `CP_SIGNER`):
 >    across 3 pages, 241 unique category ids); `home/main` → **403 RET9999**. Evidence:
 >    `data/live_2026-12-03/`.
 > 2. **`+ x-cp-s`** (app's own token through the attach bridge): `home/main` → **200
->    RET0000**; 10 pages → 39 de-duplicated product cards (`data/home_feed.jsonl`), minted
->    host-side with `--signer offline`. PDP (2333),
+>    RET0000**; 10 pages → **92** de-duplicated products (`data/home_feed.jsonl`; 44 with a
+>    price), signed entirely host-side by `crawler/home_offline.py`. PDP (2333),
 >    `search-home` and `viewer/search` stay **403** with the same token.
 > `bestReview` is a *global* review feed (productId not honored; PII-adjacent fields, not
 > collected). Admission is therefore **per route × credential tier**, not global.
@@ -145,6 +146,7 @@ coupang-research/
 │   ├── signer.py                 ← X-Signature (offline) + pluggable x-cp-s backends
 │   ├── proxies.py                ← Korea egress pool loader + rotation (L2)
 │   ├── xcps.py                   ← x-cp-s structure + pure-Python builder + live-token validator
+│   ├── home_offline.py           ← ★ home/main collector: host-side signing only (no adb/frida)
 │   ├── selftest_home.py          ← offline home/main parser test (fixtures, stdlib only)
 │   ├── s1_cascade.py             ← s1 = keyless 3-stage SHA-256 cascade (verified 14/14)
 │   ├── frida_signer/             ← host-side x-cp-s signer (Frida RPC into the real native signer)

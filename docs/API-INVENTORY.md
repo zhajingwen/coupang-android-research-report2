@@ -88,8 +88,13 @@ entity.type == "LINK_GROUP"     -> links[]                      (quick grid 2xN)
 entity.type == "DUMMY"          -> asyncUrlKey                  (async widget data)
 entity.type == "ON_SCREEN_GHOST_LOG"                            (exposure only, no content)
 ```
-Captured 2026-12-03 (host-side signing, `--signer offline`): 10 pages → 39 de-duplicated
-products (pages 2/5/6 carry the carousels; the rest are banners + exposure logs), sections
-`personalized_ads / related_ads / keep_shopping_ads / personalized_2_ads`,
-`starRating` 39/39, `discountRate` 24/39, delivery badges 27/39, deep link 39/39.
+Captured 2026-12-03 (host-side signing, `crawler/home_offline.py`): 10 pages → **92**
+de-duplicated products, two card shapes:
+
+* `DYNAMIC_TEMPLATE.variableFacade.carouselItemVariableFacades[].variableMap` — identity +
+  title + image + `starRating`/`discountRate` + delivery badges + deep link (37 rows);
+* `UWIDGET_ENTITY.widget.event.onClickProductUnit<vid>.action.data.data` —
+  `{productId, vendorItemId, productName, salePrice:"18,900원", image:{url}, trAid}` (55 rows).
+
+Aggregate: `salePrice` 44/92, `starRating` 37/92, `discountRate` 24/92, deep link 92/92.
 **No price** on home cards (price is template/PDP-side) — unlike brand-shop `displayItem`.

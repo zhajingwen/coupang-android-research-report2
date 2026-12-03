@@ -136,6 +136,30 @@ python3 crawler/frida_signer/sign_client.py --captured
 export CP_APP_HEADER='COUPANG|Android|14|9.5.1||<fcm>|<uuid>|Y|<model>|<uuid-hex>|<cart>|<dpi>|<PCID>|...'
 ```
 
+### 3.1b 只用 Python：`home_offline.py`（不碰设备）
+
+```bash
+cd crawler
+export CP_SO_PATH=/path/to/libcdssdk.so        # APK 的 arm64 split
+python3 home_offline.py --verify --pages 10
+```
+
+它自己完成：`/v3/intro` 取 sid → 每页现筑 `X-Signature` + `x-cp-s`（Unicorn `enc` oracle）
+→ 翻 `nextPageKey` → 解析 → 写 `data/home_feed.jsonl` / `data/raw/home_offline_p*.json`。
+`--verify` 会拿真机抓包里的 `(X-Timestamp, X-Signature)` 现算比对，并检查
+`c8==base32(c3)`、`s2==1.1.0`、`frida` 未被加载。
+
+实测输出（2026-12-03）：
+
+```
+[sign] host-side only · PCID=17957745415263935439341 · enc oracles ready in 99 ms · frida loaded=False
+[verify] X-Signature(ts=1796274784644, PCID=17957745415263935439341) -> ac69f3ff…  MATCH vs on-wire capture
+[verify] PASS
+[req] page 1: x-cp-s 720B  1726 ms  -> 200
+...
+[stats] ok=10 denied=0 other=0 products=92
+```
+
 ### 3.2 一条命令
 
 ```bash
@@ -218,9 +242,10 @@ deliveryBadgeV2 / deliverySpeedTag, actionMoveSdpDetail(coupang://product?pId=�
 
 匿名会话的首页信息流偏稀疏：骨架页 + 部分屏有 1 个商品轮播。实测 `--home 10`：
 第 2/5/6 页各有 15/15/8 张卡，其余页只有 banner 与曝光日志；跨页去重后
-**39 张卡 / 39 unique**（`--signer offline` 铸签），`starRating` 39/39、
-`discountRate` 24/39、投放角标 27/39、深链 39/39；`X-COUPANG-ACCEPT-LANGUAGE: ko-KR`
-时标题为韩文。登录/有画像的会话会下发更多轮播。
+**92 张卡 / 92 unique**（`home_offline.py` 主机铸签），两种卡片形态：
+`variableMap` 轮播 37 张（评分/折扣/角标/深链），`onClickProductUnit…action.data` 55 张
+（**带 `salePrice`**，如 `18,900원`）；合计 `salePrice` 44/92、`starRating` 37/92、
+`discountRate` 24/92、深链 92/92。`X-COUPANG-ACCEPT-LANGUAGE: ko-KR` 时标题为韩文。登录/有画像的会话会下发更多轮播。
 
 ---
 
