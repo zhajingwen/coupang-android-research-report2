@@ -1,0 +1,42 @@
+{
+  "ratingCount": 3018,
+  "ratingAverage": 5.0,
+  "ratingScore": "4.7",
+  "ratingSummaries": [
+    {
+      "id": 438005278,
+      "productId": 9727537520,
+      "rating": 5,
+      "count": 2572,
+      "percentage": 86
+    },
+    {
+      "id": 438005277,
+      "productId": 9727537520,
+      "rating": 4,
+      "count": 243,
+      "percentage": 8
+    },
+    {
+      "id": 438005276,
+      "productId": 9727537520,
+      "rating": 3,
+      "count": 98,
+      "percentage": 3
+    },
+    {
+      "id": 438005275,
+      "productId": 9727537520,
+      "rating": 2,
+      "count": 30,
+      "percentage": 1
+    },
+    {
+      "id": 438005274,
+      "productId": 9727537520,
+      "rating": 1,
+      "count": 75,
+      "percentage": 2
+    }
+  ]
+}

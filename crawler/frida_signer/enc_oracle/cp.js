@@ -1,0 +1,38 @@
+import Java from 'frida-java-bridge';
+function hx(p,n){ try{var u=new Uint8Array(p.readByteArray(n)),s='';for(var i=0;i<u.length;i++)s+=('0'+u[i].toString(16)).slice(-2);return s;}catch(e){return null;} }
+var CALLOFF=0x127d28, FIRSTXF=0x15e834;
+var base=null, sigActive=false, cap=null, BUF_LO=null, injHex=null, injected=false;
+function poll(){ var l=Process.findModuleByName('libcdssdk.so'); if(l){ base=l.base; arm(); } else setTimeout(poll,150); }
+function arm(){
+  Interceptor.attach(base.add(FIRSTXF),{
+    onEnter:function(a){ if(!sigActive||injected||!BUF_LO) return;
+      cap.input_real=hx(BUF_LO,32);
+      if(injHex){ var arr=injHex.match(/../g).map(function(h){return parseInt(h,16);}); BUF_LO.writeByteArray(arr); cap.input_used=hx(BUF_LO,32); }
+      else cap.input_used=cap.input_real;
+      injected=true;
+    }
+  });
+  Interceptor.attach(base.add(CALLOFF),{
+    onEnter:function(a){ if(!sigActive) return; var sp=this.context.sp;
+      var pf8=sp.add(0xf8).readPointer(); cap.buf_f8=hx(pf8,32); cap.buf_f8_addr=pf8.toString();
+      cap.ptr_eq=BUF_LO?pf8.equals(BUF_LO):null;
+    }
+  });
+  send({k:'armed'});
+}
+Java.perform(function(){
+  var Impl=Java.use('com.coupang.mobile.signature.SignatureGeneratorImpl');
+  try{ Java.use('com.coupang.mobile.signature.SignatureNativeLoader').$new().g(); }catch(e){}
+  rpc.exports.sign=function(path, buflo, ih){
+    return new Promise(function(resolve){
+      Java.perform(function(){
+        try{
+          BUF_LO=(buflo&&buflo!=='0')?ptr(buflo):null; injHex=ih||null; injected=false; sigActive=true; cap={};
+          var g=Impl.$new(); var r=g.signData(path,"9.5.1","com.coupang.mobile",true,"1.1.0");
+          cap.code=r.a(); sigActive=false; resolve(cap);
+        }catch(e){ sigActive=false; resolve({err:''+e}); }
+      });
+    });
+  };
+  poll();
+});

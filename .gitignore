@@ -1,0 +1,8 @@
+# Live paid proxy credentials — never commit
+crawler/proxies.txt
+# runtime output
+data/products.jsonl
+__pycache__/
+*.pyc
+# raw API captures from live/dry-run
+data/raw/

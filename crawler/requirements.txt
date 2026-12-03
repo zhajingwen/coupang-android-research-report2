@@ -1,0 +1,8 @@
+# Offline mode (default) needs NOTHING beyond the Python 3.9+ standard library.
+# signer.py and xcps.py (the pure-Python signature work) are also zero-dependency.
+#
+# The deps below are ONLY for optional live/instrumentation modes:
+curl_cffi>=0.7      # --live crawl: TLS fingerprint that passes Akamai (L1)
+frida>=17           # frida_signer/: drive the real in-process native signer (x-cp-s)
+# --signer offline (device-free s1 via Unicorn emulation of libcdssdk.so)
+unicorn>=2.0       # enc oracles in frida_signer/enc_oracle/enc_full.py
