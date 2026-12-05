@@ -25,7 +25,26 @@ captures. Run `python3 crawler/signer.py` to reproduce.
 
 ---
 
-## 2. `x-cp-s` — structure reproduced; one device-bound core remains
+## 2. `x-cp-s` — structure reproduced; `s1` now closed **device-free** end-to-end
+
+> **Update (2026-12-03) — `s1` is fully reproduced with no device.** The sections below keep
+> their period-accurate caveats about `enc` "not yet ported"; those are now **superseded** for
+> the `home/main` route: `s1` is reproduced **end-to-end without a device, Frida, or network —
+> 16/16**, `SHA256(M)==s1` on every fixture vector.
+> - `enc`'s two inputs (A, B) are reproduced in **pure Python** (`enc_oracle/enc_input.py`).
+> - `enc` itself runs in a **pure-Unicorn emulation of the shipped `libcdssdk.so`**
+>   (`enc_oracle/enc_full.py`) — device-free oracle. *Not* a from-scratch Python port (the
+>   data-dependent tail still executes as native code under the emulator), but needs **no
+>   device and no Frida**: the `.so` is all that's required.
+> - seam, assembly, final SHA-256 are pure Python (`enc_oracle/s1_assemble.py`); the seam is a
+>   path-length-dependent closed form (`crawler/test_seam_parity.py`, 38/38).
+> - The last wall — a `~21%` "off-by-one-byte" in `enc(B)` — was an oracle *extraction* bug (a
+>   Unicorn write-hook read firing before the store committed), **not** a missing-state/
+>   device-binding gap. One-line fix; see `docs/HOME-MAIN-BREAKTHROUGH.md §8`.
+>
+> Verify device-free: `python3 crawler/verify_s1_e2e.py` → `SHA256(M)==s1` 16/16.
+> (Needs the shipped `libcdssdk.so`; defaults to `crawler/lib/libcdssdk.so`, set `$CDSSDK_SO`
+> to override. The Frida RPC signer below remains a valid alternative, no longer *required*.)
 
 `x-cp-s = base64( "c1=..&c2=..&...&s6=.." )`. A real decoded token:
 
@@ -103,6 +122,12 @@ the three SHA-256 calls hooked above (it carries per-signing entropy they don't)
 *full* input-derivation chain from public request data is reverse-engineered in mechanism
 but **not yet reproduced end-to-end** — "fully device-independent" is therefore asserted
 for the transform, pending that last input-chain step.
+>
+> **[Superseded 2026-12-03]** That input chain is now reproduced in **pure Python** (both A
+> and B, `enc_input.py`); the `enc` input carries no per-signing entropy beyond `path`/`c3`/
+> `partial`, and `home/main` `s1` is reproduced **device-free end-to-end, 16/16**
+> (`crawler/verify_s1_e2e.py`). "Fully device-independent" is now demonstrated, not merely
+> asserted — see §2's update box and `docs/HOME-MAIN-BREAKTHROUGH.md §8`.
 
 ### 2d. `enc` — dynamically reverse-engineered; a chosen-plaintext oracle, no shortcut
 Static decompilers (Ghidra 12.2 + JDK, rizin — both installed) are **defeated by hardened

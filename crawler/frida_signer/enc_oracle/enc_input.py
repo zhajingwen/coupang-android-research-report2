@@ -74,41 +74,74 @@ def enc_input_A(path: str, c3, variant: str = "reversed") -> bytes:
     """
     if variant == "reversed":
         s0 = hashlib.sha256(path.encode("latin1")[::-1]).digest()
-        mask = _MASKN                                          # 0x66
     elif variant == "forward":
         s0 = hashlib.sha256(path.encode("latin1")).digest()
-        mask = 0xBF
     else:
         raise ValueError("variant must be 'reversed' or 'forward'")
+    # The round mask is NOT a fixed constant: it is the digest's own first byte,
+    # mask = s0[0]  (confirmed on 2 paths: /v3/ablist -> 0x66, a 200-byte canonical
+    # -> 0x69, each equal to SHA256(path[::-1])[0]). Byte 0 is left unmasked.
+    mask = s0[0]
     src0 = bytearray(s0)
     for i in range(1, 32):
-        src0[i] ^= mask                                        # bytes 1..31 ^ const
+        src0[i] ^= mask                                        # bytes 1..31 ^ s0[0]
     k = str(c3)[-4:].encode("ascii")                           # last 4 ms digits, ASCII
     if len(k) != 4:
         raise ValueError("c3 must have at least 4 digits")
     out = bytearray(32)
     for i in range(32):
-        out[i] = _nz(src0[i] ^ k[i & 3])                        # 4-byte key, broadcast
+        # The producer's no-zero rule is nzxor, NOT nz(a^b): when src0[i]==k[i&3]
+        # the native code emits the common value (via cmp/csel/bic/bic/orr), not 1.
+        # (nz(a^b) gives 1 there — a coincidence that only surfaces when a byte of
+        # src0 collides with its key byte, i.e. ~1 byte every few signings. Confirmed
+        # byte-exact 24/24 vs device enc_A round-0 input once switched to nzxor.)
+        out[i] = _nzxor(src0[i], k[i & 3])                      # 4-byte key, broadcast
     return bytes(out)
 
 
-def enc_input_B(partial: str) -> bytes:
+def enc_input_B(partial: str, variant: str = "forward") -> bytes:
     """Derive enc's 32-byte input B from public request data.
 
     partial : the c1..c8 partial-token string, exactly as hashed (the 370-byte
               SHA-256 input; it is emitted across token fields c1..c8).
+    variant : "forward"  -> s1o = SHA256(partial)        (default)
+              "reversed" -> s1o = SHA256(partial[::-1])
+              Which one the device uses is NOT fixed: the native SHA core reverses
+              its input buffer in place, and the choice is gated by the signing's
+              c3 timestamp parity — EVEN c3 -> forward, ODD c3 -> reversed (the
+              SAME selector governs enc_input_A, confirmed layer-by-layer against
+              ground-truth M captured at the SHA-256 core for home/main). Because a
+              device-free signer PICKS c3, call `s1()` which sets the variant from
+              c3 for both A and B automatically.
 
     Decoded producer (same `+0x1630b8` no-zero-XOR loop as input A, verified
-    byte-exact on 9/9 signings): with  s1o = SHA256(partial)  (FORWARD),
+    byte-exact against device B_in):
 
-        encB[i]  = nzxor( s1o[i], s1o[31] )   for i in 0..30
-        encB[31] = s1o[31]                    (last byte unchanged)
+        B[i]  = nzxor( s1o[i], s1o[31] )   for i in 0..30
+        B[31] = s1o[31]                    (last byte unchanged)
 
     i.e. every byte XORs the hash's own last byte, broadcast. No timestamp is
     mixed into B (unlike A, which folds in the c3 last-4 digits).
     """
-    s1o = hashlib.sha256(partial.encode("latin1")).digest()   # SHA256(partial) FORWARD
+    if variant == "reversed":
+        s1o = hashlib.sha256(partial.encode("latin1")[::-1]).digest()
+    elif variant == "forward":
+        s1o = hashlib.sha256(partial.encode("latin1")).digest()
+    else:
+        raise ValueError("variant must be 'reversed' or 'forward'")
     return _encB_from_digest(s1o)
+
+
+def variant_for_c3(c3) -> str:
+    """The enc-input hash direction the device uses for this signing.
+
+    The native SHA-256 core reverses its input in place; the selector is the c3
+    millisecond-timestamp parity: EVEN -> 'forward', ODD -> 'reversed'. This one
+    rule governs BOTH enc_input_A (path hash) and enc_input_B (partial hash),
+    confirmed byte-exact against ground-truth M for home/main. A device-free
+    signer owns c3, so it can pick either direction deterministically.
+    """
+    return "reversed" if int(c3) & 1 else "forward"
 
 
 def _encB_from_digest(s1o: bytes) -> bytes:

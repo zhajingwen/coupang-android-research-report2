@@ -23,8 +23,14 @@ M    = enc(A)[32] ‖ seam[6] ‖ enc(B)[32]          # 70 字节
 seam = [encB[2], encB[2]^0x07] + CRC32_le(enc(A) ‖ enc(B))
 A    = enc_input_A(path, c3)                        # 纯 Python ✅
 B    = enc_input_B(partial)                         # 纯 Python ✅
-enc  = 前缀(10 轮,已移植 ✅) + 数据相关尾部(结构已逆清,字节级移植进行中)
+enc  = 设备无关复现 ✅(Unicorn 仿真 shipped .so,见 enc_full.py;前缀 10 轮已纯 Python 移植,
+       数据相关尾部仍在仿真内执行——纯 Python 字节级移植为可选优化,非离线签名前提)
 ```
+
+> **闭合(2026-12-03)**:`home/main` 路由 `s1` 已**设备无关端到端离线**——
+> `SHA256(M)==s1` **16/16**(`crawler/verify_s1_e2e.py`),无需设备 / Frida / 网络。
+> 卡住的 `enc_B` 残留定论为 oracle 提取点早读一拍(Unicorn 的 `UC_HOOK_MEM_WRITE`
+> 在 store 提交前触发),一行修复即闭合。详见 `docs/HOME-MAIN-BREAKTHROUGH.md`。
 
 无设备密钥、无设备随机。`c4/c7/s6` 是设备 provision 值但**不参与** `s1`。
 
@@ -86,7 +92,12 @@ python3 -I enc_oracle/enc_prefix.py   # 12/12
 
 ---
 
-## `enc` 尾部(结构完全逆清,字节级移植进行中)
+## `enc` 尾部(设备无关已闭合;纯 Python 字节级移植为可选优化)
+
+> 下文的逐趟逆向仍是纯 Python **移植**视角。就**离线签名**而言尾部已不再是障碍:
+> `enc` 整体跑在 Unicorn 对 shipped `.so` 的仿真里(设备无关),端到端 `SHA256(M)==s1`
+> 16/16。把尾部那台排序机器再移植成纯 Python 只是去掉对 `.so` 的依赖,属可选优化。
+
 
 尾部是一条**单调的"值合并"归约**,对 32 字节缓冲每趟减少不同值个数:**32 → 22 → 12 → 6 → 4**。
 
@@ -104,8 +115,10 @@ python3 -I enc_oracle/enc_prefix.py   # 12/12
   8 路重定位跳表 `0x363420`)。scratch 缓冲被确认是**固定掩码**(`06 18 60 80` 2-bit 窗口),不随输入变。
 - 完整字节级移植 = 精确复现这台确定性排序网络的比较-交换序列 → 下一步用 tracer 抓其 (i,j) 对重建置换。
 
-**实用签名路径**:`enc` 用设备 oracle + 其余全纯 Python = 可工作的端到端 `s1` 生成器(混合版)。
-100% 脱离设备只差尾部那台排序机器的移植。
+**签名路径(已闭合,设备无关)**:`enc` 跑在 Unicorn 对 shipped `.so` 的仿真内
+(`enc_full.EncOracle`),输入、seam、assemble 与最终 SHA 全纯 Python。对 `home/main`
+路由 `SHA256(M)==s1` **16/16**(`crawler/verify_s1_e2e.py`),无需设备 / Frida / 网络。
+把尾部排序机器再移植成纯 Python 可进一步去掉对 `.so` 的依赖(可选优化)。
 
 ---
 
@@ -198,6 +211,11 @@ hook 抓 70 字节 M，得到：
 
 已在 `s1_assemble.build_seam_v2()` 落地（旧 `build_seam()` 保留给 38 条 signData 向量）。
 
-**仍未闭合**：从 `(canonical, c3, partial)` 推导 A/B 输入并得到真机 s1 —— 复现不稳定，
-说明 native 侧还有内部状态（如 `c8` 的重算、canonical 段的取值）没吃透。
-网关不校验 s1 与请求的绑定（见 `docs/HOME-MAIN.md` §2 C/D），因此离线铸签照常 200。
+**已闭合(2026-12-03)**:从 `(canonical, c3, partial)` 推导 A/B 输入并复现真机 `s1`
+已做到**设备无关端到端 16/16**(`SHA256(M)==s1`,`crawler/verify_s1_e2e.py`)。此前的
+"复现不稳定"根因并非 native 内部状态未吃透,而是 oracle 提取点早读一拍——Unicorn 的
+`UC_HOOK_MEM_WRITE` 在 store 提交前触发,漏掉 finalize 最后一次写的那个字节(仅当该写
+真改变目标字节时暴露,故表现为随机 ~21% 差 1 字节)。改为在 CALLOFF 代码钩子读已提交
+缓冲即闭合。seam 规则也泛化为 path-长度相关的闭式(`encB[3]^(len^0x0d)`,见
+`crawler/test_seam_parity.py` 38/38)。详见 `docs/HOME-MAIN-BREAKTHROUGH.md`。
+网关不校验 s1 与请求的绑定(见 `docs/HOME-MAIN.md` §2 C/D),离线铸签照常 200。

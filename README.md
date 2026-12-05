@@ -17,8 +17,10 @@ product/promotion data, built against the Android app `com.coupang.mobile` 9.5.1
 - **`home/main` is open (2026-12-03), and `x-cp-s` is now minted fully offline:**
   `GET /modular/v1/pages/32/home/main` returns **200 `RET0000`** once the request carries
   **`x-cp-s`**; the token is produced **on the host** (`s1` = pure Python + Unicorn `enc`
-  oracle over `libcdssdk.so`, no Frida/device). The earlier "hard 403" was measured with
-  `X-Signature` only. See [`docs/HOME-MAIN.md`](docs/HOME-MAIN.md).
+  oracle over `libcdssdk.so`, no Frida/device). `s1` is reproduced **device-free
+  end-to-end, 16/16** (`SHA256(M)==s1`, `crawler/verify_s1_e2e.py`). The earlier "hard 403"
+  was measured with `X-Signature` only. See [`docs/HOME-MAIN.md`](docs/HOME-MAIN.md) and
+  [`docs/HOME-MAIN-BREAKTHROUGH.md`](docs/HOME-MAIN-BREAKTHROUGH.md).
 - **The remaining wall is hardware, not software:** PDP / search still return **403 `RET9999`** *with* a valid `x-cp-s`, i.e. one admission tier higher (Play Integrity `STRONG` + hardware Key Attestation). Characterized, not bypassed.
 
 ---
@@ -51,12 +53,19 @@ are reproduced & validated in pure Python; and `s1` was **cracked to a keyless 3
 SHA-256 cascade** over public request data (`SHA256(canonical[::-1])`,
 `SHA256(partial[::-1])`, then `SHA256(serialize(…))`) — verified byte-exact against 14
 live signings (`crawler/s1_cascade.py`). The earlier "keystore/ECDH-bound" model was
-**disproven by live instrumentation**: s1 has no secret and no device binding. A
-Frida-RPC host-side signer also produces valid tokens (the one keyless native encoder
-is not yet ported to Python).
+**disproven by live instrumentation**: s1 has no secret and no device binding.
+
+**`s1` is now reproduced device-free end-to-end** for the `home/main` route (16/16,
+`SHA256(M)==s1`): the keyless `enc` transform runs in a **Unicorn emulation of the shipped
+`libcdssdk.so`** (no device, no Frida, no network); inputs, seam, assembly and the final
+SHA are pure Python. The earlier "reproduction is flaky / ~21% off-by-one-byte" was a
+one-line oracle-extraction bug (Unicorn's `UC_HOOK_MEM_WRITE` fires before the store
+commits), not missing native state — see [`docs/HOME-MAIN-BREAKTHROUGH.md`](docs/HOME-MAIN-BREAKTHROUGH.md).
+Porting the obfuscated tail to pure Python (dropping the `.so`) remains an optional optimization.
 
 ```bash
-python3 crawler/s1_cascade.py   # s1 = SHA256(serialize(H0,H1)), keyless -> PASS 14/14
+python3 crawler/s1_cascade.py    # s1 = SHA256(serialize(H0,H1)), keyless -> PASS 14/14
+python3 crawler/verify_s1_e2e.py # home/main s1 device-free end-to-end -> 16/16 (uses crawler/lib/libcdssdk.so; $CDSSDK_SO to override)
 ```
 
 ### All admitted routes — one command each

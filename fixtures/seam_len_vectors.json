@@ -1,0 +1,50 @@
+[
+ {
+  "path": "/v3/ablist",
+  "plen": 10,
+  "c3": "1796287022579",
+  "seam": "7b7cdfe30235",
+  "encB3": 123,
+  "K": 7
+ },
+ {
+  "path": "/modular/v1/pages/32/home/main?apiCall=true",
+  "plen": 43,
+  "c3": "1796287022581",
+  "seam": "7658c3469ebb",
+  "encB3": 126,
+  "K": 38
+ },
+ {
+  "path": "/modular/v1/endpoints/125728/lapse-promotion-widget-data",
+  "plen": 56,
+  "c3": "1796287022582",
+  "seam": "5d6839768979",
+  "encB3": 93,
+  "K": 53
+ },
+ {
+  "path": "/modular/v1/pages/11/products/brand-shop?brandName=test",
+  "plen": 55,
+  "c3": "1796287022584",
+  "seam": "487239cfe5dd",
+  "encB3": 72,
+  "K": 58
+ },
+ {
+  "path": "/modular/v1/pages/32/home/main",
+  "plen": 30,
+  "c3": "1796287022585",
+  "seam": "6e7deb314bd9",
+  "encB3": 110,
+  "K": 19
+ },
+ {
+  "path": "/v3/ablist?x=1",
+  "plen": 14,
+  "c3": "1796287022587",
+  "seam": "7505b6ef53f2",
+  "encB3": 6,
+  "K": 3
+ }
+]

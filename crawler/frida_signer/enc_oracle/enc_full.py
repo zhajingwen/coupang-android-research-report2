@@ -25,9 +25,8 @@ class EncOracle:
     def __init__(self, so, snap, variant="A", ecdir=None):
         self.variant = variant
         ecdir = ecdir or os.path.dirname(os.path.abspath(__file__))
-        _here = os.path.dirname(os.path.abspath(__file__))
-        if _here not in sys.path:
-            sys.path.insert(0, _here)
+        if ecdir not in sys.path[0:1]:
+            sys.path.insert(0, ecdir)
         import enc_emu
         self._enc_emu = enc_emu
         self.so = so
@@ -100,7 +99,7 @@ class EncOracle:
         assert len(input32) == 32
         emu, uc, buflo = self._build()
         uc.mem_write(buflo, bytes(input32))
-        out = [None]; cnt = [0]; last = [None]
+        out = [None]; cnt = [0]
         if self.variant == "A":
             # enc_A: 2nd BUF_LO write at the clean finalize PC (before buffer reuse)
             def hw(uc, ac, ad, sz, v, u):
@@ -108,18 +107,20 @@ class EncOracle:
                     if cnt[0] == ENC_DONE_IDX:
                         out[0] = bytes(uc.mem_read(buflo, 32)); uc.emu_stop()
                     cnt[0] += 1
+            uc.hook_add(UC_HOOK_MEM_WRITE, hw)
         else:
-            # enc_B: last enc-window BUF_LO write before CALLOFF (device encout definition)
-            def hw(uc, ac, ad, sz, v, u):
-                pc = uc.reg_read(UC_ARM64_REG_PC)
-                if buflo <= ad < buflo + 32 and ENC_WIN[0] <= pc < ENC_WIN[1]:
-                    last[0] = bytes(uc.mem_read(buflo, 32))
-        if self.variant != "A":
+            # enc_B: read the COMMITTED buffer at CALLOFF (where the device stops tracing it).
+            # This must be read here at the code hook, NOT inside a UC_HOOK_MEM_WRITE handler:
+            # Unicorn fires the write hook BEFORE the store commits, so snapshotting the buffer
+            # in the write hook drops the final store's byte. That one missing byte was the
+            # long-chased enc_B "off-by-1-byte" residual (~21% of signings — it only surfaced
+            # when the last reversal store actually changed its target byte vs. a coincidental
+            # no-op). The enc_B emulation itself was byte-exact all along; only the extraction
+            # point was off by one store. Confirmed 20/20 vs device ground-truth encB.
             def hc(uc, a, s, u):
                 if a == CALLOFF:
-                    out[0] = last[0]; uc.emu_stop()
+                    out[0] = bytes(uc.mem_read(buflo, 32)); uc.emu_stop()
             uc.hook_add(UC_HOOK_CODE, hc)
-        uc.hook_add(UC_HOOK_MEM_WRITE, hw)
         uc.hook_add(UC_HOOK_MEM_UNMAPPED,
                     lambda uc, ac, ad, s, v, u: (self._mapat(uc, ad, 0x1000), uc.mem_write(ad & ~0xFFF, b'\0' * 0x1000), True)[-1])
         try: uc.emu_start(FIRSTXF, 0x1234000, count=maxins)

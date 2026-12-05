@@ -49,39 +49,31 @@ def _crc32_le(data: bytes) -> bytes:
     return zlib.crc32(data).to_bytes(4, "little")
 
 
-def build_seam(encA_out: bytes, encB_out: bytes) -> bytes:
-    """The 6-byte seam M[32:38], purely from the two enc outputs.
+def _seam_const(path: str) -> int:
+    """seam[1]'s XOR key K. It is NOT a fixed constant: K = len(path) ^ 0x0d,
+    where len(path) is the byte length of the signed path string. Derived from
+    ground-truth M captured at the SHA-256 core across 6 distinct paths (K matched
+    all 6: /v3/ablist len10->0x07, home/main len43->0x26, the lapse async endpoint
+    len56->0x35, brand-shop len55->0x3a, home/main-no-query len30->0x13,
+    /v3/ablist?x=1 len14->0x03). The old hard-coded 0x07 was a coincidence of the
+    len-10 /v3/ablist path (10 ^ 0x0d == 0x07)."""
+    return (len(path.encode("latin1")) ^ 0x0D) & 0xFF
 
-    Legacy rule recovered from the 38 `signData` M-captures (see TAIL-ANALYSIS Round 10):
-    `seam = [encB[2], encB[3]^0x07] ‖ crc32_le(encA‖encB)`. Kept for those vectors.
+
+def build_seam(encA_out: bytes, encB_out: bytes, path: str) -> bytes:
+    """The 6-byte seam M[32:38], from the two enc outputs and the path length.
+
+    seam = [ encB[2], encB[3] ^ (len(path) ^ 0x0d), crc32_le(encA ‖ encB) ].
     """
-    return bytes([encB_out[2], encB_out[3] ^ 0x07]) + _crc32_le(encA_out + encB_out)
+    return (bytes([encB_out[2], encB_out[3] ^ _seam_const(path)])
+            + _crc32_le(encA_out + encB_out))
 
 
-def build_seam_v2(encA_out: bytes, encB_out: bytes) -> bytes:
-    """Seam rule re-fitted on 10 live `DeviceSecuritySdk.s` signings (2026-12-03).
-
-    With M captured at the SHA-256 core (`libcdssdk.so+0x165e78`, len=70) during
-    in-process `DeviceSecuritySdk.s(...)` calls, and with encB[2]&3 covering all four
-    residues, the byte-exact rule was:
-
-        seam[0]   = encB[2] ^ 0x02      (10/10; "encB[2]-2" only 7/10 — disproved)
-        seam[1]   = encB[3] ^ 0x37      (10/10; the legacy ^0x07 gave 0/10)
-        seam[2:6] = crc32_le(encA ‖ encB)   (10/10)
-
-    `SHA256(encA ‖ seam ‖ encB) == s1` held on every capture, so the M layout is
-    unchanged — only these two bytes differ from the legacy rule. Which rule the
-    server ever checks is unobservable: it accepts tokens minted for a *different*
-    path (see docs/HOME-MAIN.md §2), so `s1` is not request-bound server-side.
-    """
-    return bytes([encB_out[2] ^ 0x02, encB_out[3] ^ 0x37]) + _crc32_le(encA_out + encB_out)
-
-
-def assemble_M(encA_out: bytes, encB_out: bytes) -> bytes:
+def assemble_M(encA_out: bytes, encB_out: bytes, path: str) -> bytes:
     """The 70-byte buffer M = enc(A) ‖ seam ‖ enc(B)."""
     if len(encA_out) != 32 or len(encB_out) != 32:
         raise ValueError("enc outputs must be 32 bytes each")
-    return encA_out + build_seam(encA_out, encB_out) + encB_out
+    return encA_out + build_seam(encA_out, encB_out, path) + encB_out
 
 
 def assemble_s1(path: str, c3, partial: str, enc_A, enc_B) -> bytes:
@@ -91,10 +83,14 @@ def assemble_s1(path: str, c3, partial: str, enc_A, enc_B) -> bytes:
                    to inputs A and B respectively (device oracle today; a
                    pure-Python port later). They are separate because A and B use
                    different native enc variants.
+    The enc-input hash direction (forward/reversed) is gated by c3 parity; see
+    enc_input.variant_for_c3. Here we honor it for both A and B.
     """
-    a = enc_A(enc_input_A(path, c3))
-    b = enc_B(enc_input_B(partial))
-    return hashlib.sha256(assemble_M(a, b)).digest()
+    from enc_input import variant_for_c3
+    v = variant_for_c3(c3)
+    a = enc_A(enc_input_A(path, c3, variant=v))
+    b = enc_B(enc_input_B(partial, variant=v))
+    return hashlib.sha256(assemble_M(a, b, path)).digest()
 
 
 # --------------------------------------------------------------- self-test
@@ -116,15 +112,19 @@ _VECTORS = [
 ]
 
 
+# These were captured on /v3/ablist (len 10 -> seam const 10 ^ 0x0d == 0x07).
+_SELFTEST_PATH = "/v3/ablist"
+
+
 def _selftest() -> bool:
     ok = 0
     for a_hex, b_hex, exp in _VECTORS:
         a, b = bytes.fromhex(a_hex), bytes.fromhex(b_hex)
-        got = hashlib.sha256(assemble_M(a, b)).hexdigest()
+        got = hashlib.sha256(assemble_M(a, b, _SELFTEST_PATH)).hexdigest()
         if got == exp:
             ok += 1
         else:
-            print(f"  MISMATCH\n    M   ={assemble_M(a,b).hex()}\n    exp ={exp}\n    got ={got}")
+            print(f"  MISMATCH\n    M   ={assemble_M(a,b,_SELFTEST_PATH).hex()}\n    exp ={exp}\n    got ={got}")
     print(f"s1_assemble self-test: {ok}/{len(_VECTORS)} "
           f"(seam + CRC32 + SHA256 reconstruct s1 from enc outputs)")
     return ok == len(_VECTORS)
